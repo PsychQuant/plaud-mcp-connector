@@ -4,3 +4,7 @@ skipped 9 — no transcript
   almost certainly the first — open it in Plaud, press 產生 / Generate, then
   立即產生 / Generate now. The second press is the one that starts it; stopping
   after the first only opens the chooser.
+  To have the words now, there is a second way: `plaud-download-audio` fetches
+  the audio, and a speech-to-text engine on this machine, if one is installed,
+  can transcribe it. That text is what the other engine heard, and nothing is
+  written to Plaud.

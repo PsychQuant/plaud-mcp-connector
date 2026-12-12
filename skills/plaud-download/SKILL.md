@@ -278,11 +278,22 @@ skipped 9 — no transcript
   almost certainly the first — open it in Plaud, press 產生 / Generate, then
   立即產生 / Generate now. The second press is the one that starts it; stopping
   after the first only opens the chooser.
+  To have the words now, there is a second way: `plaud-download-audio` fetches
+  the audio, and a speech-to-text engine on this machine, if one is installed,
+  can transcribe it. That text is what the other engine heard, and nothing is
+  written to Plaud.
 ```
 
 **Do not try to guess which one it is.** There is no field to read, and any
 heuristic (age, say) will tell a user to press Generate on a recording that was
-merely slow. Naming the ambiguity and the one action that can help is all there is.
+merely slow. Naming the ambiguity and what the user can do about it is all there is.
+
+The lines about `plaud-download-audio` are an offer, and the user decides. That skill
+puts other people's voices on this machine, and the speech-to-text engine is whatever
+is installed here: this plugin ships none. If the user takes it, that skill's
+"Re-transcribing with a different engine" section says how to describe the result.
+It does not change the count above: the recording still has no transcript at Plaud,
+and a later download still skips it.
 
 Finish by saying what the cache now is: **it holds only what has been downloaded.**
 A search over it covers that, not everything in Plaud.
