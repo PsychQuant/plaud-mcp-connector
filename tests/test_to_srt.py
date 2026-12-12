@@ -928,6 +928,57 @@ class TestPreviewSourcesRefusesToPairAfterADrop(unittest.TestCase):
                          f"a real difference stopped being reported: "
                          f"rc={proc.returncode} out={proc.stdout!r}")
 
+    # A cue whose text is nothing but a ZERO WIDTH SPACE: `SEGMENT` reads it as
+    # a cue (`\S` accepts U+200B), `sanitise` removes the character, and
+    # `build_cues` then leaves the cue out. No line is dropped, so the drop
+    # count stays 0 (#58).
+    EMPTIED = "[00:02] S: \u200b\n"
+
+    def test_each_cue_keeps_its_own_start_after_one_is_emptied(self):
+        """#58: the start came from `parse_transcript`'s list and the text from
+        `build_cues`' list, paired by position. `build_cues` leaves out a cue
+        whose text sanitises to nothing, so from that cue on every text carried
+        the start of the cue before it."""
+        with tempfile.TemporaryDirectory() as d:
+            path = pathlib.Path(d) / "polish" / "abc123.md"
+            path.parent.mkdir()
+            path.write_text("[00:01] S: first\n" + self.EMPTIED
+                            + "[00:03] S: third\n[00:04] S: fourth\n",
+                            encoding="utf-8")
+            with mock.patch.object(to_srt, "CACHE_DIR", pathlib.Path(d)):
+                lines, dropped, odd = to_srt._cue_lines(path)
+        self.assertEqual(
+            [(1.0, "S: first"), (3.0, "S: third"), (4.0, "S: fourth")],
+            [(start, text) for start, text, _ in lines],
+            "a text was returned with another cue's start")
+        self.assertEqual((0, 0), (dropped, odd))
+
+    def test_an_emptied_cue_on_one_side_does_not_pair_two_moments(self):
+        """End to end. With the starts shifted, the polished 00:03 line was
+        held against the verbatim 00:02 line, the two starts compared equal,
+        and the pair was printed as one sentence written two ways."""
+        proc = self._preview(
+            "[00:01] S: first\n" + self.EMPTIED
+            + "[00:03] S: third\n[00:04] S: fourth\n",
+            "[00:01] S: first\n[00:02] S: second\n[00:03] S: third\n")
+        self.assertNotIn("second", proc.stdout,
+                         f"00:03 was paired against 00:02: {proc.stdout!r}")
+        self.assertNotIn("third", proc.stdout,
+                         f"same pair, other side: {proc.stdout!r}")
+        self.assertEqual(3, proc.returncode, f"{proc.stdout!r} {proc.stderr!r}")
+        self.assertIn("diverge at 00:00:02,000", proc.stderr,
+                      f"refused without naming where the two sides part: "
+                      f"{proc.stderr!r}")
+
+    def test_the_same_emptied_cue_on_both_sides_still_compares(self):
+        """Both sides leave the same cue out, so the remaining cues are the same
+        moments and the difference at 00:03 is still the one shown."""
+        proc = self._preview(
+            "[00:01] S: first\n" + self.EMPTIED + "[00:03] S: thinned\n",
+            "[00:01] S: first\n" + self.EMPTIED + "[00:03] S: um, thinned\n")
+        self.assertEqual(0, proc.returncode, f"{proc.stdout!r} {proc.stderr!r}")
+        self.assertIn("um, thinned", proc.stdout)
+
 
 class TestTheCueCountCarriesItsOwnCaveat(unittest.TestCase):
     """#50's harm was a plausible number reported as success.

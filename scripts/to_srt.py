@@ -930,8 +930,16 @@ def _cue_lines(path: pathlib.Path
     # returns long before it. README says "anything removed is counted, on
     # stderr and in the ledger", and on this path nothing was counted on
     # either.
+    #
+    # Each row is read from ONE built cue. The start used to come from `cues`
+    # and the text from `built`, zipped by position, but `build_cues` leaves
+    # out a cue whose text sanitises to nothing, so `built` can be the shorter
+    # list: from that cue on, every text carried the start of the cue before
+    # it, and the caller's "the starts agree" check compared the wrong starts
+    # (#58). No line is dropped in that case, so the drop count could not see
+    # it either.
     built = build_cues(cues)
-    return ([(c["start"], b["text"], b["stripped"]) for c, b in zip(cues, built)],
+    return ([(b["start"], b["text"], b["stripped"]) for b in built],
             len(dropped), len(header_ate))
 
 
