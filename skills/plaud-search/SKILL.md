@@ -97,7 +97,7 @@ different cause, different fix.
 
 Empty results are ambiguous. **Never answer with a bare "no match"** — always say
 what was searched, using the `searched …` line, and what that does not cover.
-Then distinguish:
+Then distinguish these four, in this order:
 
 - **Cache is empty** → `cache.py` says so; ask the user which range to download
   with `plaud-download`.
@@ -105,14 +105,30 @@ Then distinguish:
   against the pieces in the `covering …` list. A month that is not listed was never
   downloaded, even when it falls between two listed ones. Say this explicitly instead
   of reporting "not found", and offer to download that period.
-- **Genuinely absent** → the term really was not spoken (or ASR heard it
-  differently — suggest a looser pattern, e.g. a distinctive substring or an
-  alternation with likely mishearings). **Check `cache.py status` for an
-  `incomplete:` count first** — you cannot conclude "never said" while any
-  recording in the relevant period is only partly indexed.
+- **A recording in the period has no transcript at Plaud** → `plaud-download` skips
+  such a recording (`skipped N — no transcript` in its report) and will skip it again
+  however many times the period is downloaded. It leaves nothing in the cache: the
+  `searched …` line does not count it, and a month in the `covering …` list looks
+  whole without it. Plaud's API cannot say which of these it is: never requested,
+  still being made, or failed. If it was never requested, waiting brings nothing:
+  the user opens the recording in Plaud, presses 產生 / Generate, then
+  立即產生 / Generate now (the second press is the one that starts it), and the
+  period is downloaded again once Plaud has made the transcript. Say this whenever
+  the user expected a particular recording to match. To find out whether there are
+  such recordings, offer to download the period again and read the
+  `skipped N — no transcript` line of the report.
+- **Genuinely absent** → only after the three above. The term is not in the
+  transcripts that were searched (or ASR heard it differently — suggest a looser
+  pattern, e.g. a distinctive substring or an alternation with likely mishearings).
+  That is a statement about those transcripts and no others: the cache cannot show
+  that every recording of the period has one, because a skipped recording leaves no
+  trace here. **Check `cache.py status` for an `incomplete:` count first** — you
+  cannot conclude "never said" while any recording in the relevant period is only
+  partly indexed.
 
 Never report "no such recording" when the real cause is that it was never
-downloaded.
+downloaded, and never report "nobody said it" when a recording that could hold it
+has no transcript.
 
 ## Scope limit — be honest about it
 
