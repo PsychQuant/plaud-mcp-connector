@@ -88,6 +88,12 @@ recording added to Plaud later is not in the cache until a download names it. Th
 cache is whatever you chose to download — and `plaud-search` says so every time it
 answers.
 
+Two sessions may write the cache at the same time — a download in one, `plaud-to-srt`
+fetching a recording in the other. Each write waits its turn for `manifest.json`
+(a lock file, `manifest.json.lock`, sits beside it), so neither drops the other's
+record. That is `flock`, on macOS and Linux; where there is none, the writes are not
+put in turn.
+
 The official CLI has a `plaud recent` that looks like the tool for listing. It is
 not: it is the same `list_files` walk with a local filter, capped at 300
 recordings **without saying so**, and it compares the API's timezone-less
