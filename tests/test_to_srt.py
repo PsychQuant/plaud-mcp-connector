@@ -1420,6 +1420,85 @@ class TestWrapCueText(unittest.TestCase):
                     f"{raw[:20]!r} at {limits} -> "
                     f"{to_srt.wrap_cue_text(collapsed, limits)!r}")
 
+    # Chinese lines with English terms, numbers and abbreviations in them
+    # (#102). Invented sentences; every one of them is a "cjk" line.
+    MIXED = [
+        "這個方法在統計學裡面我們通常把它叫做 standard deviation 也就是標準差",
+        "請大家先把第二章看完然後下星期我們會談 sampling 跟 variance",
+        "顯著水準這個數字我們一般都會把它設定成 0.05 或者是設成 0.01",
+        "我們會先用SPSS來跑這個分析然後再用Excel整理結果給大家看",
+        "這一題的答案如果寫成 t-test 或者 Student's t 兩種我都會給分數",
+        "所以我們把樣本數設成n=120然後重複抽樣1000次看看結果怎麼樣",
+    ]
+    MIXED_WIDTHS = [None, {"latin": 42, "cjk": 8}, {"latin": 42, "cjk": 12},
+                    {"latin": 42, "cjk": 15}, {"latin": 42, "cjk": 30}]
+
+    def test_a_cjk_line_never_breaks_inside_a_latin_word_or_a_number(self):
+        """#102: the "cjk" branch cut every `limit` characters wherever that
+        fell, so `standard` came out as `s` and `tandard`, and `Excel` as `E`
+        and `xcel`. A break may fall between two full-width characters, next
+        to a space, or where a term meets a full-width character — not between
+        two characters of the same term."""
+        narrow = re.compile(r"[0-9A-Za-z.'=\-]")
+        for text in self.MIXED:
+            self.assertEqual("cjk", to_srt.detect_script(text), text)
+            for limits in self.MIXED_WIDTHS:
+                out = to_srt.wrap_cue_text(text, limits)
+                self.assertIn("\n", out, f"{text!r} at {limits} was not wrapped")
+                lines = out.split("\n")
+                for before, after in zip(lines, lines[1:]):
+                    self.assertFalse(
+                        narrow.match(before[-1]) and narrow.match(after[0]),
+                        f"a term was cut in two at {limits}: {before!r} / "
+                        f"{after!r} in {out!r}")
+
+    def test_a_mixed_cjk_line_loses_nothing_and_has_no_blank_line(self):
+        """The two properties the width-break already had, on the text it had
+        never been given: taking the newlines out gives the input back, and no
+        line is whitespace alone."""
+        for text in self.MIXED:
+            for limits in self.MIXED_WIDTHS + [{"latin": 42, "cjk": 1},
+                                               {"latin": 42, "cjk": 3}]:
+                out = to_srt.wrap_cue_text(text, limits)
+                self.assertEqual(text, out.replace("\n", ""), f"at {limits}")
+                for line in out.split("\n"):
+                    self.assertTrue(line.strip(), f"{out!r} at {limits}")
+
+    def test_a_mixed_cjk_line_stays_within_the_width_when_every_term_fits(self):
+        """Moving a term to the following line must not be paid for with a
+        line that is too long. A space the line ends with is not counted: it
+        is kept there so nothing is lost, and it shows as nothing."""
+        for text in self.MIXED:
+            for limits in self.MIXED_WIDTHS[2:]:      # every term fits in 12
+                limit = (limits or to_srt.LINE_LIMITS)["cjk"]
+                out = to_srt.wrap_cue_text(text, limits)
+                for line in out.split("\n"):
+                    self.assertLessEqual(len(line.rstrip()), limit,
+                                         f"{line!r} in {out!r} at {limits}")
+
+    def test_a_term_longer_than_a_line_is_left_whole_on_its_own_line(self):
+        """What the Latin branch does with a word longer than its width: a
+        long line rather than a cut word."""
+        text = "這個很長的英文字我們把它叫做 internationalization 意思其實就是國際化的處理方式"
+        self.assertEqual("cjk", to_srt.detect_script(text))
+        out = to_srt.wrap_cue_text(text, {"latin": 42, "cjk": 8})
+        self.assertIn("internationalization",
+                      [line.strip() for line in out.split("\n")], out)
+        self.assertEqual(text, out.replace("\n", ""))
+
+    def test_text_that_is_all_full_width_still_breaks_exactly_by_width(self):
+        """Nothing changes for a line with no term in it: every `limit`
+        characters, as before, full-width punctuation included."""
+        for text in ["預算" * 40, "よろしく" * 20,
+                     "我們今天要講的是，記憶的兩個系統。然後呢，下星期再講第三個系統的部分"]:
+            for limit in (1, 4, 7, 20, 60):
+                expected = "\n".join(text[i:i + limit]
+                                     for i in range(0, len(text), limit))
+                self.assertEqual(
+                    expected,
+                    to_srt.wrap_cue_text(text, {"latin": 42, "cjk": limit}),
+                    f"{text[:8]!r} at {limit}")
+
     def test_wrapping_is_applied_when_rendering(self):
         cues = [{"start": 0.0, "end": 4.0,
                  "text": "we agreed to split the budget across two quarters and revisit in March"}]
@@ -2782,6 +2861,7 @@ class TestNoValueReachesAStreamUnchecked(unittest.TestCase):
     UNCHECKED = {
         ("<module>", "\\A(?:)\\Z", "_STAMP"):                     "regex assembly, not output",
         ("<module>", "^\\[\\s*(?P<ts>)\\s*(?:-(?P<end>[^\\]]*))?\\]\\s*(?:", "_STAMP"): "regex assembly",
+        ("<module>", "(?P<space>\\s+)|(?P<wide>[]+)|(?P<word>[^\\s]+)", "_WIDE"): "regex assembly: the full-width ranges the CJK wrap may cut between (#102)",
 
         # --out-dir (#69). These are refusals printed to stderr; each echoes a path the caller
         # typed or a name that went through output_stem(), always as a repr, and an OS message.
