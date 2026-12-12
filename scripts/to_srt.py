@@ -740,6 +740,19 @@ LINE_LIMITS = {"latin": 42, "cjk": 20}
 _CJK = re.compile(r"[\u3040-\u30ff\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff]")
 _THAI = re.compile(r"[\u0e00-\u0e7f]")
 
+# What the width-break in `wrap_cue_text` may cut between: the full-width
+# characters of the CJK blocks — ideographs, kana, bopomofo, Hangul, and the
+# full-width punctuation written with them. U+3000 is left out on purpose: it
+# is whitespace, and a slice made only of it would be a blank line.
+_WIDE = (r"\u1100-\u115f\u2e80-\u2fff\u3001-\u303f\u3040-\u33ff\u3400-\u4dbf"
+         r"\u4e00-\u9fff\ua960-\ua97f\uac00-\ud7a3\uf900-\ufaff\ufe30-\ufe6f"
+         r"\uff01-\uff60\uffe0-\uffe6\U00020000-\U0003fffd")
+# A cue cut into whitespace runs, runs of full-width characters, and runs of
+# everything else (Latin letters, digits and the punctuation written with
+# them). Only the last kind is a unit that must not be cut.
+_WRAP_UNITS = re.compile(
+    rf"(?P<space>\s+)|(?P<wide>[{_WIDE}]+)|(?P<word>[^\s{_WIDE}]+)")
+
 
 def detect_script(text: str) -> str:
     """Which convention this line should follow: "latin", "cjk", or "thai".
@@ -780,24 +793,59 @@ def wrap_cue_text(text: str, limits: dict | None = None) -> str:
 
     if script == "cjk":
         # No word spaces to break on, so break by width. Any position is a
-        # legal break in a script that does not separate words — except one:
-        # a slice that is ALL whitespace becomes a blank line, and a blank
-        # line is SRT's cue terminator, so everything after it is dropped by
-        # the player. Round 20 removed the runs that made this easy to hit at
-        # the default width; a single space landing alone still does it at a
-        # configured one, which the guard did not cover because it only ever
-        # passed the default.
+        # legal break BETWEEN FULL-WIDTH CHARACTERS, in a script that does not
+        # separate words. It is not one inside a run of Latin letters or
+        # digits, and a Chinese line with an English term in it is still a
+        # "cjk" line: cutting every `limit` characters put the break inside
+        # the term, `operational` shown as `o` and `perational` (#102). So a
+        # run of anything that is neither full-width nor whitespace moves to
+        # the following line whole when it does not fit. One that is longer
+        # than a line by itself is left whole on its own line, as the Latin
+        # branch below leaves a long word: a long line is the smaller harm.
         #
-        # The whitespace is MERGED into the previous line rather than dropped,
-        # so the wrap stays lossless — `wrapped.replace("\n", "")` is still
-        # the input, which is the property its test asserts.
+        # One more position is not a legal break: a slice that is ALL
+        # whitespace becomes a blank line, and a blank line is SRT's cue
+        # terminator, so everything after it is dropped by the player. Round
+        # 20 removed the runs that made this easy to hit at the default width;
+        # a single space landing alone still did it at a configured one, which
+        # the guard did not cover because it only ever passed the default.
+        #
+        # Whitespace STAYS ON THE LINE BEFORE IT rather than being dropped or
+        # starting a line, so the wrap stays lossless —
+        # `wrapped.replace("\n", "")` is still the input, which is the
+        # property its test asserts — and a line is never whitespace alone.
         pieces: list[str] = []
-        for i in range(0, len(text), limit):
-            chunk = text[i:i + limit]
-            if pieces and not chunk.strip():
-                pieces[-1] += chunk
+        current = ""
+        for m in _WRAP_UNITS.finditer(text):
+            unit = m.group(0)
+            if m.lastgroup == "space":
+                current += unit
+            elif m.lastgroup == "word":
+                if current.strip() and len(current) + len(unit) > limit:
+                    pieces.append(current)
+                    current = unit
+                else:
+                    current += unit
             else:
-                pieces.append(chunk)
+                # Full-width characters: top the open line up, then slice the
+                # rest by width. The last slice stays open, because what
+                # follows it may still belong on its line.
+                if current:
+                    room = max(limit - len(current), 0 if current.strip() else 1)
+                    current += unit[:room]
+                    unit = unit[room:]
+                    if not unit:
+                        continue
+                    pieces.append(current)
+                    current = ""
+                for i in range(0, len(unit), limit):
+                    chunk = unit[i:i + limit]
+                    if i + limit < len(unit):
+                        pieces.append(chunk)
+                    else:
+                        current = chunk
+        if current:
+            pieces.append(current)
         return "\n".join(pieces)
 
     # `text.split()` here — splitting on ANY whitespace and discarding it —
