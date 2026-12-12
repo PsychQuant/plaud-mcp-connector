@@ -338,22 +338,36 @@ def collapse_runs(text: str) -> tuple[str, int]:
     Doing it here means the count lives with every other count, and
     `wrap_cue_text` receives text it cannot lose anything from.
     """
+    # The runs are walked as they are found, never held as a list. A list of
+    # every `re.Match` cost about 130 bytes for each run, and alternating
+    # single characters make one run per character, so the peak was over a
+    # hundred times the input on a file `--file` does not bound (#59).
+    #
+    # Whether a whitespace run is the LAST run is not known until the walk
+    # ends, so a whitespace run waits in `held` until words follow it, which
+    # shows it was an inner one. Runs alternate, so at most one waits.
     out, changed = [], 0
-    runs = list(re.finditer(r"\s+|\S+", text))
-    for i, m in enumerate(runs):
+    held = None                          # a whitespace run after some words
+    for m in re.finditer(r"\s+|\S+", text):
         run = m.group(0)
         if not run[0].isspace():
+            if held is not None:
+                # One plain space. A character is preserved only if it was
+                # already exactly that, so a tab or an ideographic space
+                # counts as changed even though the length does not move — a
+                # count that only tracks length would call a substitution
+                # "nothing happened".
+                out.append(" ")
+                changed += len(held) - (1 if held[0] == " " else 0)
+                held = None
             out.append(run)
             continue
-        if i == 0 or i == len(runs) - 1:
-            changed += len(run)          # leading and trailing go entirely
+        if not out:
+            changed += len(run)          # leading goes entirely
             continue
-        # One plain space. A character is preserved only if it was already
-        # exactly that, so a tab or an ideographic space counts as changed
-        # even though the length does not move — a count that only tracks
-        # length would call a substitution "nothing happened".
-        out.append(" ")
-        changed += len(run) - (1 if run[0] == " " else 0)
+        held = run
+    if held is not None:
+        changed += len(held)             # trailing goes entirely
     return "".join(out), changed
 
 
