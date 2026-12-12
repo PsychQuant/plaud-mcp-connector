@@ -55,5 +55,9 @@ openspec/.vector-search.db*
 # Local codex-pro run artifacts — never part of the shipped plugin
 .codex-pro/
 
+# The `impeccable` plugin's hook cache (#64) — tool state, written beside whatever the
+# plugin was run on, so no leading slash: it is ignored at any depth
+.impeccable/
+
 # The probe sandbox marker, planted for one assertion in tests/test_to_srt.py
 .probe-sandbox
