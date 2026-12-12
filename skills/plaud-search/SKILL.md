@@ -61,8 +61,11 @@ connected, and nothing in between was searched. The `--` makes a pattern that st
 
 A grep hit is a pointer, not an answer. To see what was actually being discussed,
 print the cached transcript and read around the hit. Check the id before it goes into
-a command: an id is `of_` followed by hexadecimal characters. Anything else, do not put
-it in a command; tell the user which recording was skipped and why.
+a command: an id is one token of ASCII letters, digits, `.`, `_` and `-`, at most 128
+characters, that starts with a letter or a digit. The ids seen so far are `of_` or
+`f_` followed by hexadecimal characters; the prefix is not what is checked. Anything
+else (a space, a quote, a slash, a dollar sign, a leading `-`), do not put it in a
+command; tell the user which recording was skipped and why.
 
 ```bash
 python3 "${CLAUDE_PLUGIN_ROOT}/scripts/cache.py" show "<id>"
