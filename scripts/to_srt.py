@@ -877,12 +877,21 @@ def polish_is_stale(rec_id: str) -> bool:
     return isinstance(marked, list) and "polish" in marked
 
 
+def _stamps(starts: list[float]) -> str:
+    """Up to `_SAMPLE` timestamps, then how many more."""
+    shown = ", ".join(format_timestamp(t) for t in starts[:_SAMPLE])
+    more = len(starts) - _SAMPLE
+    return f"{shown} and {more} more" if more > 0 else shown
+
+
 def _cue_lines(path: pathlib.Path
-               ) -> tuple[list[tuple[float, str, int]], int, int]:
-    """A file's cues, how many lines it lost, and how odd its header is.
+               ) -> tuple[list[tuple[float, str, int]], int, int, list[float]]:
+    """A file's cues, how many lines it lost, how odd its header is, and
+    where cleaning emptied a cue.
 
     Returns `([(start, text, characters altered in that cue)], dropped lines,
-    header lines that are not `key: value`)`. The signature said two values
+    header lines that are not `key: value`, [start of each cue whose text
+    held only control or format characters])`. The signature said two values
     and the first line said "how many lines it lost" while both counts were
     already separate and a third element rode inside each cue — the same
     defect `parse_transcript`'s docstring had, in the function that consumes
@@ -901,7 +910,7 @@ def _cue_lines(path: pathlib.Path
     `main`'s counter exists, so nothing said so.
     """
     if not path.is_file() or path.stat().st_size == 0:
-        return [], 0, 0
+        return [], 0, 0, []
     # Same "the caller knows" rule as `main`: only the top-level transcript
     # carries frontmatter, so only it may have a block consumed.
     cues, dropped, front, _ = parse_transcript(
@@ -930,9 +939,29 @@ def _cue_lines(path: pathlib.Path
     # returns long before it. README says "anything removed is counted, on
     # stderr and in the ledger", and on this path nothing was counted on
     # either.
+    #
+    # Each row is read from ONE built cue. The start used to come from `cues`
+    # and the text from `built`, zipped by position, but `build_cues` leaves
+    # out a cue whose text sanitises to nothing, so `built` can be the shorter
+    # list: from that cue on, every text carried the start of the cue before
+    # it, and the caller's "the starts agree" check compared the wrong starts
+    # (#58). No line is dropped in that case, so the drop count could not see
+    # it either.
+    #
+    # The emptied cues come back by START. They are lines the file has, so
+    # the caller needs them for two things the built list cannot answer:
+    # whether a timestamp is used more than once (a group of two where one
+    # was emptied is still a group of two, and pairing its survivor by
+    # position compares two different sentences), and what to say when the
+    # two sides no longer line up (a cue that is there but has no words is not
+    # "a segment the other does not have"). `build_cues` keeps no record of
+    # which cue it left out, so the starts are the parsed ones minus the
+    # built ones, counted with repeats.
     built = build_cues(cues)
-    return ([(c["start"], b["text"], b["stripped"]) for c, b in zip(cues, built)],
-            len(dropped), len(header_ate))
+    emptied = sorted((Counter(c["start"] for c in cues)
+                      - Counter(b["start"] for b in built)).elements())
+    return ([(b["start"], b["text"], b["stripped"]) for b in built],
+            len(dropped), len(header_ate), emptied)
 
 
 def differing_sample(rec_id: str) -> dict | None:
@@ -964,18 +993,42 @@ def differing_sample(rec_id: str) -> dict | None:
         print(f"⚠ no source comparison to show: {why}", file=sys.stderr)
         return None
 
-    polished, polish_drops, polish_odd = _cue_lines(CACHE_DIR / "polish" / f"{rec_id}.md")
-    verbatim, verbatim_drops, verbatim_odd = _cue_lines(CACHE_DIR / f"{rec_id}.md")
+    polished, polish_drops, polish_odd, polish_emptied = _cue_lines(
+        CACHE_DIR / "polish" / f"{rec_id}.md")
+    verbatim, verbatim_drops, verbatim_odd, verbatim_emptied = _cue_lines(
+        CACHE_DIR / f"{rec_id}.md")
 
     if not (CACHE_DIR / "polish" / f"{rec_id}.md").is_file():
         return _refuse("this recording has no polished version, so there is "
                        "nothing to choose between.")
+    # Counted on stderr, as `main` counts them. `build_cues` leaves an emptied
+    # cue out, and this path called it without `stats`, so a cue that was in
+    # the file and is not in the comparison was removed with nothing said
+    # (#58). Printed before any outcome, so it is there whether a pair comes
+    # back or a refusal does.
+    for name, emptied in (("polished", polish_emptied),
+                          ("verbatim", verbatim_emptied)):
+        if emptied:
+            print(f"⚠ {len(emptied)} cue(s) in the {name} transcript held "
+                  f"nothing but control or format characters and were left "
+                  f"out of the comparison.", file=sys.stderr)
+    # Said again inside a refusal that the sides do not line up, because an
+    # emptied cue on one side is the usual reason for it and the refusal on
+    # its own reads as a missing segment. The line is in the file; it has no
+    # words once cleaned.
+    emptied_note = "".join(
+        f" The {name} transcript has {len(emptied)} cue(s) that held only "
+        f"control or format characters ({_stamps(emptied)}); those lines are "
+        f"in the file but have no text once cleaned, so they are left out."
+        for name, emptied in (("polished", polish_emptied),
+                              ("verbatim", verbatim_emptied)) if emptied)
     if not polished:
-        return _refuse("the polished file is empty or produced no cues, so there "
-                       "is nothing to compare. Run to_srt on it to see why.")
+        return _refuse(f"the polished file is empty or produced no cues, so "
+                       f"there is nothing to compare. Run to_srt on it to see "
+                       f"why.{emptied_note}")
     if not verbatim:
-        return _refuse("the transcript produced no cues, so there is nothing to "
-                       "compare. Run to_srt on it to see why.")
+        return _refuse(f"the transcript produced no cues, so there is nothing "
+                       f"to compare. Run to_srt on it to see why.{emptied_note}")
     # ONE side, named. Only the transcript carries frontmatter — `cache.py`
     # writes polish as a bare body and `_cue_lines` passes
     # `expect_frontmatter` accordingly — so `polish_odd` is structurally
@@ -1030,12 +1083,20 @@ def differing_sample(rec_id: str) -> dict | None:
     # flow for all of it. The fabricated pair that refusal prevents has never
     # been observed on real data — only constructed — and no answer to a
     # question that should have been asked is its own kind of wrong.
-    ambiguous = {start for side in (polished, verbatim)
-                 for start, n in Counter(s for s, _, _ in side).items() if n > 1}
+    # The groups are counted over the cues the FILE has, emptied ones included
+    # (#58 verify, finding 1). Counting only the survivors turned a group of two
+    # with one emptied cue into a single start, which then paired by position
+    # against the other side's only cue at that time: two different sentences
+    # shown as one.
+    ambiguous = {start for side, emptied in ((polished, polish_emptied),
+                                             (verbatim, verbatim_emptied))
+                 for start, n in Counter([s for s, _, _ in side] + emptied).items()
+                 if n > 1}
     if len(polished) != len(verbatim):
         return _refuse(f"the two versions have different cue counts "
                        f"({len(polished)} polished, {len(verbatim)} verbatim), so "
-                       f"they cannot be lined up sentence by sentence.")
+                       f"they cannot be lined up sentence by sentence."
+                       f"{emptied_note}")
     hidden = 0
     for (p_start, tidy, p_alt), (v_start, raw, v_alt) in zip(polished, verbatim):
         # Divergence FIRST. This `continue` used to run before the start
@@ -1049,7 +1110,7 @@ def differing_sample(rec_id: str) -> dict | None:
             return _refuse(f"the two versions diverge at "
                            f"{format_timestamp(min(p_start, v_start))} — one has a "
                            f"segment the other does not, so no pair after that "
-                           f"point is the same moment.")
+                           f"point is the same moment.{emptied_note}")
         if p_start in ambiguous or v_start in ambiguous:
             # Same timestamp twice: cannot say which is which. Count the ones
             # that ACTUALLY differed — the refusal below used to fire on the

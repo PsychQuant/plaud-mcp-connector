@@ -137,11 +137,11 @@ MUTANTS = {
         "        stamped = []\n        for _l in dropped:\n"
         "            if CUE_SHAPED.match(_l):\n                stamped = stamped + [_l]\n"),
     "M31 _cue_lines' per-cue pairing goes quadratic (--preview-sources only)": lambda s: sub(s,
-        '    return ([(c["start"], b["text"], b["stripped"]) for c, b in zip(cues, built)],\n'
-        '            len(dropped), len(header_ate))\n',
-        '    _rows = []\n    for c, b in zip(cues, built):\n'
-        '        _rows = _rows + [(c["start"], b["text"], b["stripped"])]\n'
-        '    return (_rows, len(dropped), len(header_ate))\n'),
+        '    return ([(b["start"], b["text"], b["stripped"]) for b in built],\n'
+        '            len(dropped), len(header_ate), emptied)\n',
+        '    _rows = []\n    for b in built:\n'
+        '        _rows = _rows + [(b["start"], b["text"], b["stripped"])]\n'
+        '    return (_rows, len(dropped), len(header_ate), emptied)\n'),
     "M32 collapse_runs accumulation goes quadratic (the heaviest shape's own dominant cost)": lambda s: sub(sub(s,
         "            out.append(run)\n            continue\n",
         "            out = out + [run]\n            continue\n"),
