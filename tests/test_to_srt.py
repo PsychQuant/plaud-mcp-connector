@@ -106,6 +106,9 @@ _NUMBER_PATTERNS = {
     "more_trims":        r"and (\d+) more cue end\(s\) corrected",
     "emptied_ledger":    r"(\d+) empty cue\(s\) removed",
     "emptied_warn":      r"⚠ (\d+) cue\(s\) held nothing but",
+    "preview_emptied":   r"⚠ (\d+) cue\(s\) in the \w+ transcript held nothing",
+    "refusal_emptied":   r"transcript has (\d+) cue\(s\) that held only",
+    "emptied_more":      r"\d\d:\d\d,\d{3} and (\d+) more\)",
     "preview_altered":   r"⚠ (\d+) character\(s\) in the two lines above",
     "preview_more":      r"…\(\+(\d+) more characters",
     "shape_digits":      r"opens with '[^']*?d\{(\d+)\}",
@@ -946,12 +949,15 @@ class TestPreviewSourcesRefusesToPairAfterADrop(unittest.TestCase):
                             + "[00:03] S: third\n[00:04] S: fourth\n",
                             encoding="utf-8")
             with mock.patch.object(to_srt, "CACHE_DIR", pathlib.Path(d)):
-                lines, dropped, odd = to_srt._cue_lines(path)
+                lines, dropped, odd, emptied = to_srt._cue_lines(path)
         self.assertEqual(
             [(1.0, "S: first"), (3.0, "S: third"), (4.0, "S: fourth")],
             [(start, text) for start, text, _ in lines],
             "a text was returned with another cue's start")
         self.assertEqual((0, 0), (dropped, odd))
+        self.assertEqual([2.0], emptied,
+                         "the emptied cue's start must come back, or the caller "
+                         "cannot count it in a duplicate group or name it")
 
     def test_an_emptied_cue_on_one_side_does_not_pair_two_moments(self):
         """End to end. With the starts shifted, the polished 00:03 line was
@@ -978,6 +984,80 @@ class TestPreviewSourcesRefusesToPairAfterADrop(unittest.TestCase):
             "[00:01] S: first\n" + self.EMPTIED + "[00:03] S: um, thinned\n")
         self.assertEqual(0, proc.returncode, f"{proc.stdout!r} {proc.stderr!r}")
         self.assertIn("um, thinned", proc.stdout)
+
+    def test_an_emptied_cue_still_makes_its_timestamp_a_duplicate(self):
+        """#58 verify, finding 1. Polished has two cues at 00:02 and cleaning
+        empties one; counting only the survivor made 00:02 look unique, so
+        `p2` was paired with the verbatim `v1` by position and shown as one
+        sentence written two ways. Before #58 this was refused by accident."""
+        proc = self._preview(
+            "[00:01] S: a\n" + self.EMPTIED + "[00:02] S: p2\n[00:03] S: c\n",
+            "[00:01] S: a\n[00:02] S: v1\n[00:03] S: c\n")
+        self.assertEqual(3, proc.returncode, f"{proc.stdout!r} {proc.stderr!r}")
+        self.assertNotIn("p2", proc.stdout, f"a pair was shown: {proc.stdout!r}")
+        self.assertNotIn("v1", proc.stdout, f"a pair was shown: {proc.stdout!r}")
+        self.assertIn("more than once", proc.stderr, proc.stderr)
+
+    def test_each_side_emptying_a_different_cue_of_one_group_pairs_nothing(self):
+        """The same group, emptied on both sides but at different places in
+        it. The survivors are two different sentences."""
+        proc = self._preview(
+            "[00:01] S: a\n" + self.EMPTIED + "[00:02] S: p2\n[00:03] S: c\n",
+            "[00:01] S: a\n[00:02] S: v1\n" + self.EMPTIED + "[00:03] S: c\n")
+        self.assertEqual(3, proc.returncode, f"{proc.stdout!r} {proc.stderr!r}")
+        self.assertNotIn("p2", proc.stdout, f"a pair was shown: {proc.stdout!r}")
+
+    def test_an_emptied_cue_is_counted_and_named_on_stderr(self):
+        """#58 verify, findings 2 and 3. This path left the cue out with nothing
+        counted, and the refusal that followed said the counts differ, with no
+        time and no cause. Both now name the emptied cue and why."""
+        proc = self._preview(
+            "[00:01] S: first\n" + self.EMPTIED + "[00:03] S: third\n",
+            "[00:01] S: first\n[00:02] S: second\n[00:03] S: third\n")
+        self.assertEqual(3, proc.returncode, f"{proc.stdout!r} {proc.stderr!r}")
+        self.assertIn("1 cue(s) in the polished transcript held nothing but "
+                      "control or format characters", proc.stderr, proc.stderr)
+        got = numbers_in(proc.stderr)
+        self.assertEqual(1, got.get("preview_emptied"), proc.stderr)
+        self.assertEqual(1, got.get("refusal_emptied"), proc.stderr)
+        refusal = [l for l in proc.stderr.splitlines()
+                   if l.startswith("⚠ no source comparison to show:")]
+        self.assertEqual(1, len(refusal), proc.stderr)
+        self.assertIn("different cue counts", refusal[0])
+        self.assertIn("00:00:02,000", refusal[0],
+                      "the refusal does not say where the emptied cue is")
+        self.assertIn("no text once cleaned", refusal[0],
+                      "the refusal does not say that cleaning removed it")
+
+    def test_many_emptied_cues_are_counted_and_the_times_cut_short(self):
+        """Four emptied cues on the verbatim side: the count is 4 in both
+        places, three times are shown, and the rest are counted."""
+        emptied = "".join(f"[00:0{i}] S: \u200b\n" for i in (2, 3, 4, 5))
+        proc = self._preview("[00:01] S: first\n[00:06] S: last\n",
+                             "[00:01] S: first\n" + emptied
+                             + "[00:06] S: last, um\n")
+        got = numbers_in(proc.stderr)
+        self.assertEqual(0, proc.returncode, f"{proc.stdout!r} {proc.stderr!r}")
+        self.assertEqual(4, got.get("preview_emptied"), proc.stderr)
+        self.assertIsNone(got.get("refusal_emptied"),
+                          "a pair came back, so there is no refusal to explain")
+        proc = self._preview("[00:01] S: first\n[00:03] S: other\n[00:06] S: last\n",
+                             "[00:01] S: first\n" + emptied
+                             + "[00:06] S: last, um\n")
+        got = numbers_in(proc.stderr)
+        self.assertEqual(3, proc.returncode, f"{proc.stdout!r} {proc.stderr!r}")
+        self.assertEqual(4, got.get("refusal_emptied"), proc.stderr)
+        self.assertEqual(1, got.get("emptied_more"), proc.stderr)
+        self.assertIn("00:00:02,000, 00:00:03,000, 00:00:04,000 and 1 more",
+                      proc.stderr, proc.stderr)
+
+    def test_no_emptied_cue_prints_no_emptied_line(self):
+        """The count is for files that have the problem; a clean pair says
+        nothing new."""
+        proc = self._preview("[00:01] S: thinned\n",
+                             "[00:01] S: um, thinned\n")
+        self.assertEqual(0, proc.returncode, f"{proc.stdout!r} {proc.stderr!r}")
+        self.assertNotIn("control or format characters", proc.stderr)
 
 
 class TestTheCueCountCarriesItsOwnCaveat(unittest.TestCase):
@@ -2785,6 +2865,16 @@ class TestNoValueReachesAStreamUnchecked(unittest.TestCase):
             "numbers_in: emptied_ledger",
         ("main", "⚠ cue(s) held nothing but control or format ch", "emptied"):
             "numbers_in: emptied_warn",
+        ("differing_sample", "⚠ cue(s) in the transcript held nothing but co", "len(emptied)"):
+            "numbers_in: preview_emptied",
+        ("differing_sample", "The transcript has cue(s) that held only contr", "len(emptied)"):
+            "numbers_in: refusal_emptied",
+        ("differing_sample", "The transcript has cue(s) that held only contr", "_stamps(emptied)"):
+            "TestPreviewSourcesRefusesToPairAfterADrop.test_an_emptied_cue_is_counted_and_named_on_stderr",
+        ("_stamps", "and more", "shown"):
+            "TestPreviewSourcesRefusesToPairAfterADrop.test_an_emptied_cue_is_counted_and_named_on_stderr",
+        ("_stamps", "and more", "more"):
+            "numbers_in: emptied_more",
         ("main", "⚠ character(s) in the two lines above were rem", "sample['altered']"):
             "numbers_in: preview_altered",
         ("main", "…(+ more characters, not shown)", "len(line) - _PREVIEW_CAP"):
@@ -2853,6 +2943,12 @@ class TestNoValueReachesAStreamUnchecked(unittest.TestCase):
         ("build_cues", "cue at to —", "what"):                     "which correction, tested by name",
         ("build_cues", "cue at to —", "why"):                      "the reason clause, tested by name",
         ("differing_sample", ".md", "rec_id"):                     "a path fragment",
+        ("differing_sample", "⚠ cue(s) in the transcript held nothing but co", "name"): "the side's name, one of two constants",
+        ("differing_sample", "The transcript has cue(s) that held only contr", "name"): "the side's name, one of two constants",
+        ("differing_sample", "the polished file is empty or produced no cues", "emptied_note"): "the composed emptied-cue clause; the count and times inside it are checked",
+        ("differing_sample", "the transcript produced no cues, so there is n", "emptied_note"): "the composed emptied-cue clause; the count and times inside it are checked",
+        ("differing_sample", "the two versions diverge at — one has a segmen", "emptied_note"): "the composed emptied-cue clause; the count and times inside it are checked",
+        ("differing_sample", "the two versions have different cue counts ( p", "emptied_note"): "the composed emptied-cue clause; the count and times inside it are checked",
         ("differing_sample", "the line(s), so the two sides no longer line u", "which"): "the composed side-name clause",
         ("differing_sample", "the transcript's header holds line(s) that are", "also"): "the composed second-cause clause; the count inside it is checked",
         ("main", "()", "', '.join(parts)"):                        "the ledger clauses, each checked on its own",
