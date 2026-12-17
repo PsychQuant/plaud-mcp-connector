@@ -29,8 +29,8 @@ SKILL_MENTION = re.compile(r"`(plaud-[a-z0-9-]+)`")
 
 # Skills that ship inside Plaud's own npm package, not this repo.
 # docs/official-surface.md documents them on purpose, so a mention is not a
-# dangling reference — but the set is a MEASURED fact (surface audit, CLI/MCP
-# 0.3.7, 2026-08-07), not a guess, and it is duplicated here deliberately.
+# dangling reference. The original 0.3.7 list was rechecked against the seven
+# skill directories shipped with @plaud-ai/mcp 0.3.19 on 2026-12-16 (UTC).
 #
 # If Plaud ships an eighth skill and someone documents it, this test fails. That
 # is the intended behaviour: a new official skill is an event worth noticing, and

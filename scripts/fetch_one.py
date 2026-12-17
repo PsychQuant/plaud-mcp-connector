@@ -7,9 +7,8 @@ Why this exists (#65): `plaud-to-srt` runs on the cache. Someone who wants one
 recording's subtitles should not have to sync a date range first. This is the
 one-recording fetch: the raw transcript, its polished twin and its summary.
 
-CLI path only, on purpose. The MCP tools can only be called by the model, so a
-script cannot drive them; the skill covers that path in prose and says what it
-costs. The CLI path never puts the transcript through the model.
+This script uses the independent CLI login to download directly to disk.
+The skill explains the host's MCP workflow and its context cost.
 
 **Pass only `--id`.** The name, creation time and duration are read from
 `plaud file <id>`. They are text from Plaud, and a recording's name can contain
@@ -21,10 +20,10 @@ Exit codes are a contract — the skill branches on them:
     0  cached, or already cached (complete, file present) and nothing fetched
     1  an unexpected error: a bug, not a state the skill should handle
     2  bad arguments, including an id that is not a plain recording id
-    3  `plaud` is not on PATH               -> the skill falls back to the MCP
+    3  `plaud` is not on PATH               -> the skill offers the MCP path
     4  nothing usable came back: the CLI answered with nothing, failed, or hung
        past PLAUD_FETCH_TIMEOUT seconds (default 300)   -> nothing was cached
-    5  the CLI is not logged in             -> tell the user to run `plaud login`
+    5  the CLI is not logged in             -> plaud-login or `plaud login`
     6  the transcript was in hand but the cache would not take it (full disk, a
        cache path that is not a directory, a refusal from cache.py)
                                             -> a local problem; show the message
@@ -62,6 +61,9 @@ EXIT_NO_CLI = 3
 EXIT_NOTHING = 4
 EXIT_NOT_LOGGED_IN = 5
 EXIT_CACHE = 6
+CLI_LOGIN_HINT = ("The Plaud CLI needs its own login, separate from the MCP's. "
+                  "Use plaud-login for the CLI or run `plaud login` in a terminal.")
+
 
 def _timeout() -> float:
     raw = os.environ.get("PLAUD_FETCH_TIMEOUT", "300")
@@ -78,7 +80,7 @@ def _timeout() -> float:
 
 TIMEOUT = _timeout()
 
-# A recording id is `of_` and hex in practice. Held to a plain token that cannot
+# Both of_ and f_ occur. Require a plain token regardless of prefix. It cannot
 # start with `-`: it reaches the CLI's option parser, and `-o` or `--help` must
 # not be readable as an option there.
 ID_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,127}")
@@ -167,8 +169,8 @@ def main() -> int:
 
     rec_id = args.id
     if not ID_RE.fullmatch(rec_id):
-        print(f"refusing id {rec_id!r}: a recording id is letters, digits, '.', '_' and '-', "
-              f"and does not start with '-'.", file=sys.stderr)
+        print(f"refusing id {rec_id!r}: expected 1–128 ASCII letters, digits, '.', '_' or '-', "
+              "starting with a letter or digit.", file=sys.stderr)
         return EXIT_BAD_ARGS
 
     existing = cache._load_manifest()["recordings"].get(rec_id)
@@ -183,7 +185,8 @@ def main() -> int:
 
     if shutil.which("plaud") is None:
         print("plaud CLI not found on PATH — fetch this recording through the MCP "
-              "(get_transcript) instead. `npm install -g @plaud-ai/cli` installs the CLI.",
+              "(V2 get_recording then read_content, Portal get_transcript) after confirming "
+              "the account and context cost. `npm install -g @plaud-ai/cli` installs the CLI.",
               file=sys.stderr)
         return EXIT_NO_CLI
 
@@ -191,8 +194,7 @@ def main() -> int:
     if not all(meta.values()):
         frc, found, fdiag = _plaud_file(rec_id)
         if frc != 0 and "AUTH_FAILED" in fdiag:   # a recording may be NAMED that; only a failure counts
-            print("the plaud CLI is not logged in — run `plaud login`. The CLI keeps its own "
-                  "login, separate from the MCP's.", file=sys.stderr)
+            print(CLI_LOGIN_HINT, file=sys.stderr)
             return EXIT_NOT_LOGGED_IN
         if frc != 0:
             print(f"warning: could not read this recording's details ({fdiag or 'no output'}) — "
@@ -205,8 +207,7 @@ def main() -> int:
 
     rc, raw, diag = _plaud_transcript(rec_id, polished=False)
     if rc != 0 and "AUTH_FAILED" in diag:
-        print("the plaud CLI is not logged in — run `plaud login`. The CLI keeps its own "
-              "login, separate from the MCP's.", file=sys.stderr)
+        print(CLI_LOGIN_HINT, file=sys.stderr)
         return EXIT_NOT_LOGGED_IN
     if rc != 0 or not raw.strip():
         print(f"the plaud CLI returned no transcript for {rec_id} "

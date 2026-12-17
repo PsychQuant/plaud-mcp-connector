@@ -1,8 +1,8 @@
 {
   "$schema": "https://json.schemastore.org/claude-code-plugin-manifest.json",
   "name": "plaud-mcp-connector",
-  "version": "0.13.0",
-  "description": "Full-text transcript search on top of the official Plaud MCP. Runs @plaud-ai/mcp (fetched from npm at launch), then adds the one thing it cannot do: search across transcript bodies. Independent third-party plugin — not affiliated with or supported by Plaud Inc.",
+  "version": "0.14.0",
+  "description": "Check your Plaud connection, search downloaded transcripts offline, export subtitles and manage recordings with preview and confirmation where authorized. Uses the official Plaud MCP. Independent third-party plugin — not affiliated with or supported by Plaud Inc.",
   "author": {
     "name": "Che Cheng"
   },
@@ -12,6 +12,8 @@
   "keywords": [
     "plaud",
     "mcp",
+    "connection",
+    "recording-management",
     "transcription",
     "full-text-search",
     "voice-notes"

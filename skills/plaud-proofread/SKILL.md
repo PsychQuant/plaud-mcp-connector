@@ -59,9 +59,15 @@ proofreading will be weak and let them decide whether to continue.
 
 ### 2. Proofread against that term list
 
-Check the id before it goes into a command: an id is `of_` followed by hexadecimal
-characters. Anything else, do not put it in a command; tell the user which recording was
-skipped and why.
+Before using a recording ID in a command, require a full match of
+`[A-Za-z0-9][A-Za-z0-9._-]{0,127}`. An ID is one token of ASCII letters, digits,
+`.`, `_` and `-`, at most 128 characters, that starts with a letter or a digit.
+Both `of_` and `f_` occur. Reject unsafe IDs and tell the user what was skipped.
+Keep names, content IDs, node IDs and all other Plaud text off the command line.
+
+If the user gave a name, use the local `cache.py find` lookup in `plaud-download`.
+Ask which recording they mean if several match. A cache miss calls for a separate
+download request. Proofreading does not start a login or access the cloud.
 
 ```bash
 tmp=$(mktemp) && python3 "${CLAUDE_PLUGIN_ROOT}/scripts/cache.py" show "<id>" > "$tmp" && echo "$tmp"

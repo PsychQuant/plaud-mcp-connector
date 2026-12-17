@@ -40,25 +40,25 @@ the cost of reading it.
 
 Cached but deliberately kept out of search — see "What an outline is not" below.
 
-## Prerequisites
+## Choose a source
 
-```bash
-command -v plaud >/dev/null || {
-  echo "The official CLI gets the outline in one call, off the model context."
-  echo "  npm install -g @plaud-ai/cli && plaud login"
-}
-```
+Check local data first. For remote reads follow `plaud-download`'s account
+and tool selection. The official CLI can retrieve the outline alone via
+`plaud transcript` with `--block outline`. For an MCP selection stay on the
+same connection and workspace.
 
-Without the CLI, the MCP path works: `get_transcript` with `block="outline"`,
-same cursor loop as any other block. It costs model context, but an outline is
-small enough that this is tolerable — unlike a full transcript.
+Follow only an explicit account-version or retirement redirect naming a
+visible replacement on the same authorization. Stop on a generic
+`PERMISSION_DENIED` or revocation. For `AUTH_REQUIRED` or `[AUTH_FAILED]`,
+use `plaud-login` for the affected connection. Never switch accounts or tools
+to bypass a failure.
 
 ## Steps
 
 ### 1. Find the recording
 
-If the user gave a name rather than an id, resolve it against the local cache —
-that matches on what was *said*, not just on the filename:
+For a name, use the local `cache.py find` command in `plaud-download`.
+When the user remembers a topic instead, search the transcript cache.
 
 ```bash
 python3 "${CLAUDE_PLUGIN_ROOT}/scripts/cache.py" search -- '<distinctive words>'
@@ -66,36 +66,61 @@ python3 "${CLAUDE_PLUGIN_ROOT}/scripts/cache.py" search -- '<distinctive words>'
 
 The `--` makes a pattern that starts with a dash a pattern and not an option. The pattern goes in single quotes, and a `'` in the pattern becomes `.`, which matches any character there (inside `[...]` it is a literal dot instead, so a pattern with a quote in a bracket expression needs rewording).
 
-Falling back to `plaud search` matches names only, across the newest 500.
+Ask which recording if more than one fits. A cache miss can be resolved
+through the selected name lookup in `plaud-download`. Keep the same identity.
 
 ### 2. Read the cached one, or fetch
 
-Check the id before it goes into a command: an id is `of_` followed by hexadecimal
-characters. Anything else, do not put it in a command; tell the user which recording was
-skipped and why.
+Before using a recording ID in a command, require a full match of
+`[A-Za-z0-9][A-Za-z0-9._-]{0,127}`. An ID is one token of ASCII letters, digits,
+`.`, `_` and `-`, at most 128 characters, that starts with a letter or a digit.
+Both `of_` and `f_` occur. Reject unsafe IDs and tell the user what was skipped.
+Keep names, content IDs, node IDs and all other Plaud text off the command line.
+
+Choose **one** block based on the selected source. If in doubt, use the
+local-only block.
+
+**Authorized CLI only.** For a one-time read with permission to fetch a
+replacement, reuse a current outline. Refresh on exit 3 (stale) only.
+Other failures require checking the error before deciding what to do.
 
 ```bash
-python3 "${CLAUDE_PLUGIN_ROOT}/scripts/cache.py" show --kind outline --fresh-only "<id>" 2>/dev/null \
-  || plaud transcript "<id>" --block outline
+python3 "${CLAUDE_PLUGIN_ROOT}/scripts/cache.py" show --kind outline --fresh-only "<id>" || {
+  rc=$?
+  [ "$rc" -eq 3 ] || exit "$rc"
+  plaud transcript "<id>" --block outline
+}
 ```
 
-Cache first. That is the whole cost saving this skill was missing — fetching
-every time is what `#28` was filed about, and a cache that is written but never
-read does not fix it.
+**MCP or offline.** This local-only check cannot start a CLI request.
 
-Refetch when the user asks for the current version, or when the recording was
-reprocessed. The cache knows one reason by itself: if the transcript was rewritten
-after the outline was cached, the outline was made from text that is gone.
-`--fresh-only` makes `show` print nothing and exit 3 in that case (it says why on
-stderr, which the command above discards), so the command falls through to fetching.
-Without the flag `show` prints the old outline with a warning on stderr and exits 0,
-and `cache.py status` counts it as stale. It cannot know that Plaud reprocessed a
-recording on its side; for that, fetching again is the check: at 2,502 B against a
-transcript's 53,060 B, it costs less than deciding whether the cached copy went stale.
+```bash
+python3 "${CLAUDE_PLUGIN_ROOT}/scripts/cache.py" show --kind outline --fresh-only "<id>"
+```
 
-Either way it is small. Reading it into the conversation is fine — that is the
-point of this skill. A full transcript is not, and `plaud-download` exists so you
-never have to.
+A fresh cached outline or a successful CLI refresh is sufficient. Continue
+to step 3 unless the user requests a refresh or wants to cache that outline.
+`--fresh-only` refuses an outline derived from a superseded local transcript.
+The cache cannot tell if the recording changed in Plaud. Stop if the cache
+itself is unreadable. If the outline is absent, stale or a refresh was
+requested, use only the selected source and that recording's outline.
+
+- **CLI** — on the authorized CLI route, run `plaud transcript "<id>" --block outline`
+  for a one-time read, or use the cache command below if saving it.
+- **V2** — inspect `get_recording(file_id)`, select `OUTLINE` from `contents`
+  and call `read_content(file_id, content_id)`.
+  Use the object's `content_id` (only if null, its `object_id`) and pass its
+  `content_version` as the string `expected_version` when present. Follow
+  `next_cursor` unchanged for that object until complete. If a cursor repeats,
+  report partial coverage. On `CONTENT_CHANGED` or `INVALID_CURSOR`, discard
+  those pages and restart that selection once from a fresh inventory.
+- **Portal** — call `get_transcript` with `block="outline"`. Use the paging
+  loop from `plaud-download` for the outline alone.
+- **Offline** — if there is no usable local outline, report that gap.
+
+Retain the section order and returned timestamps. Label incomplete material
+and do not cache a partial outline. When the inventory is empty, report the
+state as unknown unless the relevant task has an explicit status.
 
 ### 3. Report
 
@@ -117,14 +142,24 @@ transcript segments: the outline *skips things*. So:
   `plaud-search` answer properly.
 - Never present an outline as coverage of a whole recording.
 
-**It is cached, and it is not searched.** Cache it after fetching so the next
-run does not pay for it again:
+**An outline can be cached alongside a transcript.** If there is a cached
+raw transcript and a complete fresh outline, store that outline once. For
+MCP, use the Write tool and the `plaud-download` incoming-file rules. Put
+only `{"body":"<outline>"}` in the file. No text from Plaud goes on a
+command line. If the file cannot be written, stop the cache step.
 
 ```bash
-tmp=$(mktemp)
-plaud transcript "<id>" --block outline -o "$tmp" 2>/dev/null && \
+python3 "${CLAUDE_PLUGIN_ROOT}/scripts/cache.py" put --id "<id>" --kind outline --json "$HOME/.plaud-connector/incoming/<id>.json"
+```
+
+For the CLI, choose this command instead of fetching to screen when you
+plan to cache. Check the result before reading the local copy.
+
+```bash
+tmp=$(mktemp) || exit 1
+trap 'rm -f "$tmp"' EXIT
+plaud transcript "<id>" --block outline -o "$tmp" && test -s "$tmp" && \
   python3 "${CLAUDE_PLUGIN_ROOT}/scripts/cache.py" put --id "<id>" --kind outline < "$tmp"
-rm -f "$tmp"
 ```
 
 It writes to `outline/`, which `plaud-search` skips — the same treatment
@@ -153,6 +188,6 @@ and fetching it again with `put --kind outline` clears the mark.
 
 | Symptom | Cause |
 |---|---|
-| Empty output | The recording has no outline yet. `plaud file <id>` shows what it does have |
-| `[AUTH_FAILED]` | The CLI holds its own token, separate from the MCP's. `plaud login` |
-| `plaud: command not found` | Use the MCP path above — `get_transcript` with `block="outline"` |
+| Empty output | No outline was returned. Check the selected source's inventory if available |
+| `[AUTH_FAILED]` | Stop and use `plaud-login` for the independent CLI login |
+| `plaud: command not found` | Offer the MCP path above after confirming the intended connection |
