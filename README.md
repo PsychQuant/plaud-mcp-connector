@@ -1,9 +1,10 @@
 # plaud-mcp-connector
 
-A Claude Code plugin that runs the **official Plaud MCP** — fetched from npm at
-launch, not vendored here — and adds the one thing it cannot do: **full-text transcript search**.
+Use Claude Code to check your Plaud connection, search downloaded transcripts,
+export subtitles and manage cloud recordings. The plugin runs the official
+Plaud MCP and keeps a local cache for searches that work offline.
 
-📄 **[plaud-mcp-connector.vercel.app](https://plaud-mcp-connector.vercel.app)** — what it does, and when not to install it.
+[Project page](https://plaud-mcp-connector.vercel.app) · [Measured tool support](docs/official-surface.md)
 
 > **Independent project.** Built and maintained by a Plaud user, not by Plaud.
 > Not affiliated with, endorsed by, or supported by Plaud Inc. Problems with this
@@ -11,66 +12,102 @@ launch, not vendored here — and adds the one thing it cannot do: **full-text t
 > not with Plaud support. For Plaud's own integration see
 > [docs.plaud.ai](https://docs.plaud.ai/plaud-mcp-cli/mcp).
 
-> This is not a replacement for Plaud's official integration — it contains it.
+## What you can ask
 
-## Why
+| Request | How it works |
+|---|---|
+| 哪一個 Plaud 帳號連上了？為什麼 CLI 要我再登入？ | `plaud-login` checks the active MCP connection and the CLI separately. |
+| 查一下這筆錄音的逐字稿處理進度。 | `plaud-manage` reads the available task signals and identifies unknowns. |
+| 把這兩場訪談移到研究資料夾，先讓我看會改到什麼。 | With write access, `plaud-manage` previews the exact change and waits for approval. |
+| 哪場會議提到「預算分兩期」？ | `plaud-search` searches the transcripts you chose to download, with timestamps and coverage. |
+| 幫我把上週的課程錄音轉成字幕。 | `plaud-to-srt` converts a timed transcript to a local subtitle file. |
 
-Plaud shipped an official MCP server on 2026-08-06. It is good, and this plugin
-runs it unmodified. But its surface is deliberately narrow:
-
-| | Official Plaud MCP | This plugin adds |
-|---|---|---|
-| Tools | 7, all read-only: `login`, `logout`, `get_current_user`, `list_files`, `get_file`, `get_note`, `get_transcript` | — |
-| Search | `query` matches **recording names only**, across the **newest 500** recordings | Full-text search over transcript **bodies**, across the recordings you have downloaded |
-
-So the official server can tell you a recording is called *"Weekly sync"*. It
-cannot tell you **which** recording is the one where somebody actually said
-"we're pushing the migration to Q3".
-
-That is the gap this fills.
+Plaud's newer search tools can also return online matches. Their availability
+and coverage depend on the workspace. Local search can find a literal phrase
+or regular expression in a known collection, even when Plaud is offline.
 
 ## Install
 
 ```
 /plugin marketplace add PsychQuant/plaud-mcp-connector
 /plugin install plaud-mcp-connector@plaud-mcp-connector
-
-**Then turn on auto-update.** Claude Code ships third-party marketplaces with
-auto-update *disabled*, so an install left alone stays on the version it was
-installed at — including versions with search bugs since fixed. Ask Claude to
-enable it, or: `/plugin` → Marketplaces → plaud-mcp-connector → Enable auto-update.
 ```
 
-The `@plaud-mcp-connector` suffix names the marketplace. It reads oddly because
-the marketplace and the plugin share a name, but leaving it off is ambiguous.
-Both lines above were run end to end against a clean install of v0.2.0 — they are
-tested, not assumed.
+For updates, open `/plugin` → Marketplaces → plaud-mcp-connector → Enable auto-update.
+The marketplace and plugin have the same name, so keep the suffix in the install command.
 
-Then authorise once — ask Claude to *"log me into Plaud"*, or call the `login`
-tool directly. It opens a browser for OAuth and stores the token in
-`~/.plaud/tokens-mcp.json`.
+Use Node.js 20 or later for the official MCP, Python 3.10 or later for the local
+tools and hooks, and a Plaud account with Cloud Sync enabled for cloud access.
+If you already installed the official MCP, choose one registration per task.
+Two registrations can share credentials but have different tool lists.
 
-Requirements: **Node.js ≥ 20** and a Plaud account with Cloud Sync (PCS) enabled.
-
-**Strongly recommended for large libraries**: `npm install -g @plaud-ai/cli`.
-With the CLI present, `plaud-download` writes transcripts straight to disk instead of
-reading every one through the model context — the difference between a few minutes
-and a very expensive afternoon on a range of hundreds. Note the CLI keeps its own
-login (`plaud login`), separate from the MCP's.
-
-> Already ran Plaud's own installer? You do not need both. This plugin declares
-> the same `@plaud-ai/mcp` package itself, so a second registration just means a
-> second server process sharing the same token file.
+Ask Claude to check your connection. For a new login, complete the browser and
+identity confirmations yourself. For direct-to-disk downloads you can also
+install the optional CLI with `npm install -g @plaud-ai/cli` and use `plaud login`.
+The CLI holds a separate login. Existing cache files need no migration.
 
 ## Skills
 
-As of v0.12.0 the skill names say what you would type to get the thing done. Old
-names are written here without backticks on purpose: a name in backticks is a claim
-that the skill exists. plaud-srt is now `plaud-to-srt`; plaud-index, which became
-plaud-sync, is now `plaud-download`; plaud-grep is now `plaud-search`; plaud-audio is
-now `plaud-download-audio`. The old names no longer exist, and nothing in your cache
-needs migrating. `plaud-repo-audit` moved out of the skills you install; see its section
-below.
+### `plaud-login` — check, reconnect or sign out
+
+Ask which account and workspace are connected or which operations are available.
+The skill checks the current host's tools and uses `get_current_user` for identity.
+A retired tool can name a replacement on the same connection. A general permission
+denial stops the operation. A network timeout is reported separately from a login failure.
+
+From a checkout, run these checks separately. The first one is offline. The
+second runs `plaud me` and discards the account details.
+
+```sh
+python3 scripts/connection.py status
+python3 scripts/connection.py status --check-cli
+```
+
+`check_in_host` means the active MCP must be checked in the client. When the
+client cannot show the login confirmation, run `npx -y @plaud-ai/mcp@latest login`
+in an interactive terminal. On macOS the skill can open Terminal at your request.
+Finish the login, restart the local MCP or client and check the account before
+resuming. Sign out explicitly on the connection you intend to revoke. Your local
+cache remains on disk. Use a separate `PLAUD_CACHE_DIR` for a different account.
+
+### `plaud-manage` — check status and organize cloud recordings
+
+Use it to browse folders, check a recording's processing status or review a
+change. The skill checks the target, previews the operation with `dry_run: true`
+and asks you to confirm. A Claude Code hook also requests a host decision for
+each actual write on the bundled and standard Plaud tool names. If a version
+changes, review a fresh preview. Completed operations are reported from receipts.
+
+#### Optional write access
+
+The bundled configuration leaves writes **off by default**. On an eligible
+identity connection, the official server needs **both** the write-tool switch
+and an appropriate OAuth grant. To request file operations for one Claude Code
+session, start the client from a trusted terminal with the following environment.
+The four read scopes below are the defaults in MCP 0.3.19. If you already use a
+narrower selection, keep it and add only the scope you intend to request.
+
+```sh
+PLAUD_WRITE_TOOLS_ENABLED=1 \
+PLAUD_SCOPES="files-all file-sources file-notes file-audio files-write" \
+claude
+```
+
+An existing login can retain its earlier grant. If the service offers the
+requested access, authorize it interactively in that same environment.
+Check the active account and preview before proceeding. A missing or denied
+permission stops the operation. Restart without the switch to hide write tools.
+Hiding the tools does not revoke a grant. Use Plaud's sign-out and authorization
+controls to revoke it.
+
+| Scope | Operations and effects |
+|---|---|
+| `files-write` | Create folders, rename, move, trash and restore items. Editing a summary overwrites it without version history. Trimming creates a new recording. The skill disables automatic processing unless you approve the quota cost. |
+| `share-write` | Separately opt in to create or revoke **public links**. Anyone with a live link can read the selected content. Check the audience, fields and expiry before confirming. |
+
+The plugin does not upload files, permanently delete recordings or start
+transcription on an existing recording. [Tool and account limits](docs/official-surface.md)
+explain what has been verified offline.
 
 ### `plaud-download` — land transcripts on disk
 
@@ -88,18 +125,18 @@ recording added to Plaud later is not in the cache until a download names it. Th
 cache is whatever you chose to download — and `plaud-search` says so every time it
 answers.
 
-The official CLI has a `plaud recent` that looks like the tool for listing. It is
-not: it is the same `list_files` walk with a local filter, capped at 300
-recordings **without saying so**, and it compares the API's timezone-less
-timestamps against your local clock — eight hours of drift in UTC+8. Listing here
-goes through `list_files` with explicit dates. The timezone question moves rather
-than disappearing: `scanned_back_to` is UTC and your `date_from` is a local date, so
-the skill asks for a day of margin instead of comparing them to the hour.
+With a compatible CLI (0.3.15 table format), a personal date range can be
+listed and downloaded with just the CLI login. Preview it from a checkout with
+`python3 scripts/list_range.py --since 2026-09-01 --until 2026-09-30`.
+Both dates are inclusive in the machine's timezone. Names can be truncated.
+The helper verifies IDs and pages until an empty page, stopping at 20 pages.
+It rejects mismatched dates, repeated IDs and unreadable tables. Use results
+only on exit 0 with `complete: true`. Listing alone downloads no audio or text.
 
-A filtered `list_files` ignores `page` / `page_size` and scans only the 500 most
-recent recordings, and says how far back it got (`scanned_back_to`). The skill reads
-that and says in its report when a range reaches further back than the scan did,
-instead of reporting a short list as if it were the whole range.
+For MCP downloads, upgraded accounts use `list_recordings`, `get_recording` and
+`read_content` with separate cursors per object. Classic Portal connections
+use `list_files` with page numbers for dates and scan accounting for names.
+The skill reports incomplete coverage before you decide whether to proceed.
 
 ```
 把 9 月的錄音抓下來
@@ -120,33 +157,23 @@ search my transcripts for "action item"
 
 ### `plaud-to-srt` — subtitles from a recording
 
-Turns one recording into `.srt`. Neither the official MCP nor the official CLI
-produces timed subtitles — they return transcript text only. Give it a recording's
-name. If the transcript is already cached the conversion is local; if not, it
-fetches that one recording first — through the CLI when that is installed and
-logged in, otherwise through the MCP — so there is nothing to sync beforehand.
+Turns a timed transcript into `.srt`. Give it the recording's name. An existing
+complete copy converts locally. If a download is needed, the skill fetches
+that one recording using your selected CLI or MCP connection.
 
-Finding a recording by name scans the 500 most recent recordings. One older than
-that is not found, and the skill says how far back it looked instead of reporting
-the recording missing.
+Name lookup uses the selected connection's search or listing tools. It
+checks each candidate against the requested name and asks about ambiguous
+matches. An incomplete scan cannot rule out an older recording.
 
-How long each subtitle stays on screen depends on what the cache holds. Both
-the official CLI and the MCP return a start **and an end** for every segment, but
-not at the same resolution: the MCP in milliseconds, the CLI as whole seconds
-rounded down. On one recording, all twenty segments compared were the MCP's
-millisecond value truncated, and four of its 95 segments (`First.`, `Thank you.`)
-landed on a single second, which `to_srt` lengthens to half a second and reports.
-So a subtitle from the CLI path can appear up to a second early.
+Subtitle timing depends on the source. The CLI 0.3.15 format has whole
+seconds. The MCP can preserve milliseconds when supplied. If a segment
+has no valid end, the converter estimates one. Untimed text alone cannot
+produce a timed transcript.
 
-Where the cache keeps the ends they are used as given. The CLI path does, at that
-one-second resolution. The MCP path of `plaud-to-srt` and of `plaud-download` does, in
-milliseconds. A recording downloaded through the `plaud-download` MCP path before that
-was fixed (#67) holds start-only lines, so a cue runs until the next one begins and the
-final cue gets a four-second guess. Fetching such a recording again replaces them:
-`--force` on the CLI path does, at that path's whole-second resolution, and with no CLI
-the same request goes through the MCP path, which writes the ranges in milliseconds.
-The CLI is still the cheaper way to download, because the text never passes through
-the conversation.
+MCP downloads cached before #67 can have start-only lines. A cue then runs
+until the next one begins and the final cue gets a four-second estimate.
+Request a fresh download from your chosen source to replace these copies.
+The CLI's `--force` path trades precision for a direct write to disk.
 
 Cues that look like the recogniser filling silence or noise are marked, not removed.
 A speech recogniser given a long silence tends to write something anyway: a
@@ -280,12 +307,11 @@ proofread the research meeting transcript against these slides
 Downloads the audio file itself, not its transcript. Useful for archiving, for
 editing, or for running a different ASR over it.
 
-The official CLI returns the link in one call; the MCP's `get_file` carries the
-same `presigned_url` but returns ~141 KB to do it, so this uses the CLI. The link is
-short-lived (Plaud's tools say 24 hours, the signed URL itself says one hour, and a link
-kept for 4 h 37 min was refused), so this downloads rather than handing you a
-URL to keep. The file is saved with the extension the URL gives it: most recordings are
-Ogg, some are MP3.
+The CLI supplies a short-lived signed link. On V2 the skill requests
+`get_recording` with `include_downloads=true` and checks the audio object.
+On Portal the older `get_file` can return a large payload along with the link.
+MCP downloads require a host that can save the file privately. Download links
+are sensitive. Use them immediately and keep them out of reports and caches.
 
 ```
 把那次會議的音檔抓下來
@@ -344,18 +370,14 @@ python3 scripts/cache.py show --kind outline --fresh-only <recording-id> || ... 
 
 ## Limits — stated plainly
 
-- **Search covers what you downloaded.** A recording you never named in a download
+- **Local search covers what you downloaded.** A recording you never named in a download
   is not searchable, however recent. Every search prints how many recordings it
   searched and the date span they cover; the skill is instructed to quote that
   line, and never to answer a bare "no match".
-- **There is no filter by folder or tag.** On one account, against the official MCP 0.3.14
-  (2026-10-15), no field in any response has a name that suggests a folder or a tag, so
-  this plugin has nothing to filter on and nothing the cache could store. Find a
-  recording by name, by date range, or by what was said in a transcript you downloaded.
-  Plaud's own web page does know the folders; this plugin does not read them. What was
-  measured, and what was not (other accounts, shared recordings, the contents of string
-  values, later releases), is in
-  [`docs/official-surface.md`](docs/official-surface.md#no-folder-or-tag-key-in-the-official-responses-measured-2026-10-15).
+- **Cloud folders and local search have different scopes.** An authorized V2
+  connection can browse folders. The local cache has no folder or tag filter.
+  A missing transcript or an empty search cannot tell you whether a word was spoken.
+
 - **A big range is slow.** Transcripts are paginated, so a long recording takes
   several fetches. Without the CLI installed, every page also passes through the
   model context. Install `@plaud-ai/cli` (above) and name a narrower range.
@@ -419,20 +441,17 @@ python3 scripts/cache.py show --kind outline --fresh-only <recording-id> || ... 
   `--file` at a *polish* file that starts with `---` and the block is still
   consumed — but now you are told what went into it. Prefer the recording id
   when the file came from the cache; `--file` is for transcripts from elsewhere.
-- **`login` can fail with `port 8199 is in use`.** Five things bind that port —
-  three in the MCP, one in the CLI — so a second login while one is open loses.
-  `lsof -nP -iTCP:8199 -sTCP:LISTEN` says which: `*:8199` is a login in progress and
-  clears within two minutes, `[::1]:8199` is an `http`-mode server that holds it
-  until stopped. Which binder does what, and what `login` does before it binds
-  anything: [`docs/official-surface.md`](docs/official-surface.md#the-oauth-callback-port-8199).
+- **Log in one connection at a time.** Local login flows can share port 8199.
+  Finish the first sign-in before starting another.
 
 ## Privacy
 
-Cached transcripts are other people's speech. They live in
-`~/.plaud-connector/cache/` on your machine, are never committed to this
-repository, and are never sent anywhere except to the model answering your
-question. Credentials come from OAuth (`~/.plaud/`) or the macOS Keychain — never
-from a file in this repo.
+Keep transcripts and recordings outside version control. Local cache searches
+run on your machine. Results you ask the assistant to interpret enter the
+conversation. The MCP download path also sends transcript pages through
+the model. The CLI download path can write directly to disk. Treat downloaded
+files, cached summaries and links as sensitive. Check the selected account,
+audience and content before authorizing cloud writes or creating public links.
 
 ## Related
 

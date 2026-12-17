@@ -1,15 +1,15 @@
 {
   "$schema": "https://anthropic.com/claude-code/marketplace.schema.json",
   "name": "plaud-mcp-connector",
-  "description": "Full-text transcript search on top of the official Plaud MCP. Independent third-party plugin — not affiliated with or supported by Plaud Inc.",
+  "description": "Plaud connection checks, offline transcript search, subtitles and optional recording management. Independent third-party plugin — not affiliated with or supported by Plaud Inc.",
   "owner": {
     "name": "Che Cheng"
   },
   "plugins": [
     {
       "name": "plaud-mcp-connector",
-      "version": "0.13.0",
-      "description": "Bundles the official Plaud MCP, then adds what it cannot do: full-text search across transcript bodies (the official query matches recording names only, newest 500). Independent third-party plugin — not affiliated with or supported by Plaud Inc.",
+      "version": "0.14.0",
+      "description": "Check your Plaud connection, search downloaded transcripts offline, export subtitles and manage recordings with preview and confirmation where authorized. Uses the official Plaud MCP. Independent third-party plugin — not affiliated with or supported by Plaud Inc.",
       "author": {
         "name": "Che Cheng"
       },
@@ -18,6 +18,8 @@
       "keywords": [
         "plaud",
         "mcp",
+        "connection",
+        "recording-management",
         "transcription",
         "full-text-search",
         "voice-notes"

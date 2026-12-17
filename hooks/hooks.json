@@ -5,11 +5,33 @@
         "hooks": [
           {
             "type": "command",
-            "command": "${CLAUDE_PLUGIN_ROOT}/hooks/check-updates.sh"
+            "command": "\"${CLAUDE_PLUGIN_ROOT}/hooks/check-updates.sh\""
           },
           {
             "type": "command",
-            "command": "${CLAUDE_PLUGIN_ROOT}/hooks/autoupdate-notice.sh"
+            "command": "\"${CLAUDE_PLUGIN_ROOT}/hooks/autoupdate-notice.sh\""
+          }
+        ]
+      }
+    ],
+    "PreToolUse": [
+      {
+        "matcher": "^mcp__(plugin_plaud-mcp-connector_)?plaud__(create_folder|rename_node|move_nodes|restore_nodes|trash_nodes|update_content|trim_recording|create_share_link|revoke_share_link)$",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 -I \"${CLAUDE_PLUGIN_ROOT}/hooks/plaud-tools.py\""
+          }
+        ]
+      }
+    ],
+    "PostToolUseFailure": [
+      {
+        "matcher": "^mcp__(plugin_plaud-mcp-connector_)?plaud__[a-z][a-z0-9]*(_[a-z0-9]+)*$",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 -I \"${CLAUDE_PLUGIN_ROOT}/hooks/plaud-tools.py\""
           }
         ]
       }

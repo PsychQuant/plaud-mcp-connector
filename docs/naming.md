@@ -19,6 +19,8 @@ to type, which is the problem #76 set out to remove.
 
 | What the person wants | Verb | Skill |
 |---|---|---|
+| Check the connection, sign in, reconnect or sign out | `login` | `plaud-login` |
+| Browse folders, check processing or preview an authorized change | `manage` | `plaud-manage` |
 | Bring transcripts to disk, for a range they name | `download` | `plaud-download` |
 | Bring the original recording back | `download` + `audio` | `plaud-download-audio` |
 | Find where something was said | `search` | `plaud-search` |
@@ -30,16 +32,16 @@ Adding a skill: find its row first. If the intent already has a verb, either ext
 that skill or say in the PR why a second one is warranted. If it is a new intent,
 add a row here in the same change.
 
-`plaud-search` and the official `plaud-find` sit next to each other on purpose, and
-the difference is what they look at: `plaud-find` locates a recording by name, date
-or topic through Plaud's own listing; `plaud-search` looks inside the transcripts
-already on disk. `plaud-search`'s description does not name `plaud-find`, and nothing enforces that the difference stays visible; the official `plaud-find` is named in `plaud-download`'s description instead.
+`plaud-find` uses the official service to locate recordings, including content
+search when the connection supports it. `plaud-search` searches the user's local
+transcripts and reports which downloads it covered. `plaud-manage` handles
+the selected cloud items. Its prompts and permissions are independent of local search.
 
 ## Three things share one menu
 
 | Source | Owned by | Checked how |
 |---|---|---|
-| Plaud's own skills (`OFFICIAL_SKILLS` in `tests/test_skill_names.py`) | Plaud | Test: our names must not reuse them. The list was measured at CLI/MCP 0.3.7 and has not been re-measured since (#77), so a pass proves only that there is no clash with that list |
+| Plaud's own skills (`OFFICIAL_SKILLS` in `tests/test_skill_names.py`) | Plaud | The seven bundled names were rechecked against MCP 0.3.19. The test rejects collisions with that set. |
 | This plugin's `skills/` | this repo | Test: directory name equals frontmatter `name:`; docs may only name skills that exist |
 | Other plugins installed on the same machine | whoever installed them | `python3 scripts/check_skill_collisions.py`, run before a release |
 
