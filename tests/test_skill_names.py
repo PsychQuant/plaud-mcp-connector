@@ -147,6 +147,44 @@ class TestSkillNames(unittest.TestCase):
                 f".claude/skills/{name}/SKILL.md declares a different name than its directory",
             )
 
+    def test_maintainer_skills_run_only_when_named(self):
+        """Inside a clone, .claude/skills/ is project-level, so the model could pick a
+        maintainer skill on its own and start CLI and npm measurements in an unrelated
+        session (#79). `disable-model-invocation: true` is the documented frontmatter
+        key that stops that and leaves `/<name>` working
+        (https://code.claude.com/docs/en/skills, "Control who invokes a skill")."""
+        for name in sorted(MAINTAINER_SKILLS):
+            text = (MAINTAINER_SKILLS_DIR / name / "SKILL.md").read_text(encoding="utf-8")
+            end = text.find("\n---", 3)
+            front = text[3:end] if text.startswith("---") and end != -1 else ""
+            self.assertRegex(
+                front, re.compile(r"^disable-model-invocation:[ \t]*true[ \t]*$", re.MULTILINE),
+                f".claude/skills/{name}/SKILL.md has no `disable-model-invocation: true` in its "
+                f"frontmatter, so the model may run it without being asked",
+            )
+
+    def test_a_maintainer_skill_is_shown_started_by_its_name(self):
+        """With model invocation off, a plain request no longer starts the skill, so
+        its description and the README's example must show `/<name>` rather than
+        phrases that would have triggered it before (#79 review)."""
+        readme = (REPO / "README.md").read_text(encoding="utf-8")
+        for name in sorted(MAINTAINER_SKILLS):
+            text = (MAINTAINER_SKILLS_DIR / name / "SKILL.md").read_text(encoding="utf-8")
+            end = text.find("\n---", 3)
+            front = text[3:end] if text.startswith("---") and end != -1 else ""
+            self.assertIn(f"/{name}", front,
+                          f".claude/skills/{name}/SKILL.md's description does not say it "
+                          f"is started with /{name}")
+            heading = readme.find(f"### `{name}`")
+            self.assertNotEqual(-1, heading, f"README has no section for {name}")
+            section = readme[heading:readme.find("\n## ", heading)]
+            blocks = re.findall(r"```\n(.*?)```", section, re.DOTALL)
+            self.assertTrue(blocks, f"README's {name} section shows no example")
+            for block in blocks:
+                self.assertEqual(f"/{name}", block.strip(),
+                                 f"README's {name} example is not `/{name}`, and a plain "
+                                 f"request no longer starts it")
+
     def test_our_skill_names_do_not_collide_with_official_ones(self):
         """Plaud's own skills and ours share one `/` menu. A shared name makes the
         user's command ambiguous, and which one wins is not under our control."""

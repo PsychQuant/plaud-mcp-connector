@@ -321,9 +321,10 @@ wrong about someone else's software: reading a tool list instead of opening the
 tarball, treating a present field as a cheap one, inferring behaviour from a
 missing flag. Run it before trusting the doc, not after being surprised by it.
 
+It runs only when you type its name; asking in plain words does not start it.
+
 ```
-官方有沒有改
-audit the official surface
+/plaud-repo-audit
 ```
 
 ## How search works
