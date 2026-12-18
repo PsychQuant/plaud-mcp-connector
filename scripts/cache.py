@@ -242,6 +242,13 @@ def cmd_status(args) -> None:
         if stale:
             detail = ", ".join(f"{kind} {n}" for kind, n in sorted(stale.items()))
             print(f"stale     : {detail} — made from a transcript that has been rewritten since")
+        start_only = sorted(k for k in recs if _is_start_only(k))
+        if start_only:
+            named = ", ".join(start_only[:_START_ONLY_NAMED])
+            if len(start_only) > _START_ONLY_NAMED:
+                named += f" and {len(start_only) - _START_ONLY_NAMED} more"
+            print(f"start-only: {len(start_only)} ({named}: no end times, so each subtitle "
+                  f"runs until the next starts; fetch_one.py --id <id> --force rewrites one)")
 
 
 # What a `put --json` file may hold, and the type each field must have. The point of the
@@ -357,6 +364,39 @@ def _stored_body(rec_id: str):
 
 
 _LEADING_STAMP = re.compile(r"^\s*\[[^\]]*\]\s*")
+_START_ONLY_NAMED = 5
+
+# A line that `to_srt` reads as a cue, and whether its bracket holds a range. This
+# must agree with `to_srt.SEGMENT`, or the count below names files the parser reads
+# differently: `[Music]` is not a stamp, and `[00:00:01.000-00:00:02.000]` with no
+# spaces is a range there. `_STAMP` is `to_srt._STAMP` character for character (a
+# test compares them and runs both on the same lines); the shape around it is
+# `SEGMENT`'s up to the closing bracket, plus the one non-space character its text
+# group needs. It is copied rather than imported because `to_srt` loads two more
+# modules at import time and `status` has no other use for it.
+_STAMP = r"(?:\d{1,2}:[0-5]\d:[0-5]\d|\d{1,4}:[0-5]\d)(?:[.,]\d{1,3})?"
+_CUE_BRACKET = re.compile(rf"^\[\s*(?:{_STAMP})\s*(?:(?P<range>-)[^\]]*)?\]\s*\S")
+
+
+def _is_start_only(rec_id: str) -> bool:
+    """Whether the cached transcript carries no end time at all (#91).
+
+    The MCP path wrote `[HH:MM:SS.fff] Speaker N: …` before #67, and the manifest does
+    not say which path wrote a copy, but the lines do: a copy that has cue lines and no
+    range in any of them is start-only. One range is enough to say no, because the MCP
+    path still writes a point stamp for a segment Plaud returns without an end. A file
+    that is missing or does not decode is not counted here."""
+    body = _stored_body(rec_id)
+    if body is None:
+        return False
+    stamped = False
+    for line in body.split("\n"):
+        m = _CUE_BRACKET.match(line)
+        if m:
+            if m.group("range"):
+                return False
+            stamped = True
+    return stamped
 
 
 def _speech(text: str) -> list:
