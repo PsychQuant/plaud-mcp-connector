@@ -216,6 +216,14 @@ _STAMP_ONLY = re.compile(rf"\A(?:{_STAMP})\Z")
 # identical on 3020 shapes including 3000 random ones.
 CUE_SHAPED = re.compile(r"^[﻿\s]*(?:[\[(][﻿\s]*)?\d+\s*:\s*\d+")
 
+# A `key:` whose value opens with a bracketed time: `Alice: [00:00] opening`.
+# It passes the `key: value` test, and `SEGMENT` (which needs `[` first) does not
+# read it either, so a header that swallowed speaker-labelled dialogue looked
+# exactly like the five lines `cache.py` writes and nothing was said (#56). The
+# bracket is required: `cache.py` quotes `name`, and no field it writes opens
+# with `[` or `(`, while a bare `12:30` value is ordinary metadata.
+_KEY_THEN_STAMP = re.compile(r"[A-Za-z_][\w-]*\s*:[﻿\s]*[\[(][﻿\s]*\d+\s*:\s*\d+")
+
 
 # Which characters may not reach an output stream.
 #
@@ -276,7 +284,39 @@ _STRIP_CATEGORIES = frozenset({"Cc", "Cf", "Cs", "Co", "Zl", "Zp"})
 # changes. The two halves agree by one deferring to the other.
 _STRIP_KEEP = frozenset(
     "\u200c\u200d"      # ZWNJ / ZWJ — orthographic; also emoji sequences
-    "\u200e\u200f")     # LRM / RLM — the standard, non-overriding marks
+    "\u200e\u200f"      # LRM / RLM — the standard, non-overriding marks
+    "\u180e")           # MONGOLIAN VOWEL SEPARATOR — sits INSIDE a word and
+                        # picks the final vowel's form, like ZWNJ. It was a
+                        # space (Zs) until Unicode 6.3 made it Cf; it is not a
+                        # word boundary, so it is kept, not spaced (#56)
+
+# ZERO WIDTH SPACE is a word boundary that is not `str.isspace()`, so the rule
+# below took it as a format character and deleted it: `we<ZWSP>agreed` became
+# `weagreed`, the tab's defect again (#56). Turning it into a space instead
+# would be wrong the other way: in Thai, Khmer, CJK and long URLs it marks
+# where a line MAY break, and the reader expects no visible gap there, so
+# `ภาษา<ZWSP>ไทย` must not become `ภาษา ไทย`.
+#
+# So between two non-space characters it is kept, untouched and not counted,
+# exactly as it arrived. Where it cannot be a boundary between two things it
+# carries nothing, and it goes and is counted: at either end of the text, and
+# next to whitespace (which `collapse_runs` already turns into one space). A
+# cue that is only ZWSP is all edge, so it still empties and is reported.
+_ZWSP = "\u200b"
+_ZWSP_RUN = re.compile("\u200b+")
+
+
+def _drop_idle_zwsp(text: str) -> str:
+    """Remove each run of ZWSP that touches an end of `text` or whitespace.
+
+    One pass over the runs, so it is linear in `text` however long a run is.
+    """
+    def keep_or_drop(m: re.Match) -> str:
+        a, b = m.start(), m.end()
+        if a == 0 or b == len(text) or text[a - 1].isspace() or text[b].isspace():
+            return ""
+        return m.group(0)
+    return _ZWSP_RUN.sub(keep_or_drop, text)
 
 
 def sanitise(text: str) -> tuple[str, int]:
@@ -301,14 +341,21 @@ def sanitise(text: str) -> tuple[str, int]:
     # `Zl` and `Zp` are in the category set and an exemption LIST only exempts
     # what somebody remembered.
     #
-    # So it is a rule, not a list: anything `str.isspace()` calls whitespace
-    # belongs to `collapse_runs`, which normalises it to one space and counts
-    # what it changed. Nothing is lost and nothing is fused — the two
-    # functions divide the alphabet between them instead of racing for it.
+    # So whitespace is a rule, not a list: anything `str.isspace()` calls
+    # whitespace belongs to `collapse_runs`, which normalises it to one space
+    # and counts what it changed. Nothing is lost and nothing is fused — the
+    # two functions divide the alphabet between them instead of racing for it.
+    # What stays a list is the short set of format characters that carry text
+    # meaning (`_STRIP_KEEP`), and the one, ZWSP, whose meaning depends on its
+    # neighbours, which is decided after the rest are gone so that `a<BEL><ZWSP> b`
+    # sees the space it really sits beside.
     kept = [c for c in text
-            if c.isspace() or c in _STRIP_KEEP
+            if c.isspace() or c in _STRIP_KEEP or c == _ZWSP
             or unicodedata.category(c) not in _STRIP_CATEGORIES]
-    return "".join(kept), len(text) - len(kept)
+    out = "".join(kept)
+    if _ZWSP in out:
+        out = _drop_idle_zwsp(out)
+    return out, len(text) - len(out)
 
 
 def collapse_runs(text: str) -> tuple[str, int]:
@@ -367,9 +414,12 @@ def header_oddities(lines: list[str]) -> list[str]:
     where the parser is, which is the construct round 8 removed from `main`
     for this reason and which survived here until round 16.
     """
+    # A `key:` line counts as one only when its value does not open with a
+    # bracketed time; `Alice: [00:00] opening` is dialogue in a key's clothes.
     return [l for l in lines
             if l.strip() and l.strip() != "---"
-            and not re.match(r"^[A-Za-z_][\w-]*\s*:", l)]
+            and (not re.match(r"^[A-Za-z_][\w-]*\s*:", l)
+                 or _KEY_THEN_STAMP.match(l))]
 
 
 def shape_of(line: str) -> str:
@@ -486,11 +536,36 @@ def _frontmatter_span(lines: list[str]) -> int:
     return 0
 
 
-def strip_frontmatter(text: str) -> str:
-    """Kept for callers that only want the body. Prefer `parse_transcript`.
+_MARKED_INCOMPLETE = re.compile(r"^complete\s*:\s*false\s*$")
 
-    This exists because other modules and tests call it. It cannot report what
-    it consumed, which is precisely why the count must not be built on it — for
+
+def marked_incomplete(text: str) -> bool:
+    """Whether the frontmatter has the field `complete: false`.
+
+    Only the frontmatter block is read, and only a whole line counts. It used
+    to be a substring of the first 400 characters, which fired on a cue that
+    SAID "complete: false" or on a metadata value containing it, and missed the
+    real field when a long recording name pushed it past character 400 (#56).
+
+    A file that opens with `---` and never closes it has no block, but the old
+    check still warned on it, and a file cut off part-way is exactly the one
+    this warning exists for. So there the whole rest of the file is read, still
+    for the whole line only; a cue line (`[00:00] S: complete: false`) is never
+    that line, so the false positive above does not come back.
+    """
+    lines = [l.rstrip("\r") for l in text.split("\n")]
+    if not lines or lines[0].strip() != DELIM:
+        return False
+    span = _frontmatter_span(lines) or len(lines)
+    return any(_MARKED_INCOMPLETE.match(l) for l in lines[1:span])
+
+
+def strip_frontmatter(text: str) -> str:
+    """The body without the frontmatter. Prefer `parse_transcript`.
+
+    Only tests call it: `main` and `_cue_lines` go through `parse_transcript`,
+    and no other module, skill or script uses it. It cannot report what it
+    consumed, which is precisely why the count must not be built on it — for
     four rounds it was, and for four rounds the count went blind wherever this
     function did.
     """
@@ -596,7 +671,8 @@ def parse_transcript(text: str, *, expect_frontmatter: bool = False
 
 
 def parse_segments(body: str) -> list[dict]:
-    """The cues only, for callers that genuinely do not need the skips.
+    """The cues only, without the skips. Only tests call it; `main` and
+    `_cue_lines` call `parse_transcript`, which returns the skips with the cues.
 
     A thin delegate on purpose. Writing the loop twice would recreate the exact
     hazard `parse_transcript` exists to remove: two derivations of one quantity
@@ -1526,7 +1602,7 @@ def main() -> None:
             # whole command down with it is a worse one.
             try:
                 with transcript.open(encoding="utf-8-sig", errors="replace") as fh:
-                    completeness_source = fh.read(400)
+                    completeness_source = fh.read()
             except OSError as exc:
                 # NOT "unaffected". This line appears only when the read
                 # failed, and the read exists to decide whether to print
@@ -1542,7 +1618,7 @@ def main() -> None:
                       f"that recording was only partly fetched, the warning "
                       f"that would have said so could not be checked.",
                       file=sys.stderr)
-    if "complete: false" in completeness_source[:400]:
+    if marked_incomplete(completeness_source):
         print(f"⚠ {path.name!r} is marked incomplete — these subtitles cover only the "
               f"part that was fetched. Fetch it again first "
               f"(fetch_one.py --id <id> does, and so does the plaud-to-srt skill).",

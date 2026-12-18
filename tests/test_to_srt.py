@@ -1803,6 +1803,143 @@ class TestTheIncompleteGuardCanFireOnTheDefaultSource(unittest.TestCase):
                       f"say so — the warning could not fire: {err!r}")
 
 
+class TestTheRound19TailOfIssue50(unittest.TestCase):
+    """#56 items 1, 2, 3 and 6: four things round 19 found that rounds 20-21
+    did not reach. Items 4 and 5 are other branches' work."""
+
+    def _built(self, text: str, stats: dict | None = None) -> list[dict]:
+        return to_srt.build_cues(
+            [{"start": 0.0, "end": None, "speaker": "", "text": text}], stats=stats)
+
+    # Item 1: ZERO WIDTH SPACE and MONGOLIAN VOWEL SEPARATOR.
+
+    def test_a_zero_width_space_between_two_characters_is_kept_as_it_came(self):
+        """Neither deleted (`weagreed`, a word nobody said) nor turned into a
+        space, which would put a gap into Thai, CJK or a URL where the producer
+        marked only a place a line may break."""
+        for text in ("we\u200bagreed", "\u0e20\u0e32\u0e29\u0e32\u200b\u0e44\u0e17\u0e22",
+                     "\u6771\u4eac\u200b\u5927\u962a", "a\u200b\u200bb",
+                     "example.com/a\u200b/b"):
+            with self.subTest(text=text):
+                out = self._built(text)[0]
+                self.assertEqual(text, out["text"],
+                                 "ZWSP between two characters was deleted or spaced")
+                self.assertEqual(0, out["stripped"], "nothing was removed, so nothing counts")
+
+    def test_a_zero_width_space_at_an_edge_or_beside_whitespace_goes_and_counts_once(self):
+        for text, want in (("\u200bword", "word"), ("word\u200b", "word"),
+                           ("we \u200bagreed", "we agreed"), ("we\u200b agreed", "we agreed"),
+                           ("we\u200b\u200b\tagreed", "we agreed"),
+                           ("we\x07\u200b agreed", "we agreed")):
+            with self.subTest(text=text):
+                out = self._built(text)[0]
+                self.assertEqual(want, out["text"])
+                removed = text.count("\u200b") + text.count("\x07")
+                spaces = sum(1 for c in text if c.isspace() and c != " ")
+                self.assertEqual(removed + spaces, out["stripped"],
+                                 "each removed or changed character counts once, never twice")
+
+    def test_a_cue_of_nothing_but_zero_width_space_is_still_an_empty_cue(self):
+        stats: dict = {}
+        self.assertEqual([], self._built("\u200b", stats))
+        self.assertEqual(1, stats.get("emptied"))
+        self.assertEqual(1, stats.get("stripped_in_emptied"))
+
+    def test_the_mongolian_vowel_separator_is_kept_inside_its_word(self):
+        word = "\u1828\u1820\u1837\u1824\u180e\u1820"   # the separator before a final vowel
+        out = self._built(word)[0]
+        self.assertEqual(word, out["text"])
+        self.assertEqual(0, out["stripped"])
+
+    def test_the_issues_own_mongolian_separator_case_passes_through_unchanged(self):
+        """#56 asked for U+180E to be treated as a separator, like U+200B. It is
+        not one: Unicode 6.3 moved it from Zs to Cf, and it only selects the
+        form of the vowel after it. So `we<MVS>agreed` keeps it, uncounted."""
+        out = self._built("we\u180eagreed")[0]
+        self.assertEqual("we\u180eagreed", out["text"])
+        self.assertEqual(0, out["stripped"])
+
+    # Item 2: a `key:` line whose value opens with a time.
+
+    def test_dialogue_in_a_key_value_shape_is_a_header_oddity(self):
+        self.assertEqual(["Alice: [00:00] opening statement", "Bob:(00:10) response"],
+                         to_srt.header_oddities(
+                             ["---", "id: abc123", "Alice: [00:00] opening statement",
+                              "Bob:(00:10) response", "---"]))
+
+    def test_what_cache_py_writes_is_still_not_odd(self):
+        self.assertEqual([], to_srt.header_oddities(
+            ["---", "id: abc123", 'name: "[00:00] standup"', "created_at: 2026-10-01T09:30:00",
+             "duration_ms: 3600000", "complete: true", "pages: 1",
+             "indexed_at: 2026-10-01T10:00:00", "---"]))
+
+    def test_a_header_that_swallowed_dialogue_is_no_longer_silent(self):
+        """Round 19's repro: before, both files gave `wrote 1 cues (5 header)` and
+        an empty stderr."""
+        with tempfile.TemporaryDirectory() as d:
+            cache = pathlib.Path(d)
+            (cache / "abc123.md").write_text(
+                "---\nid: abc123\nAlice: [00:00] opening statement\nBob: [00:10] response\n"
+                "---\n[00:20] S: kept\n", encoding="utf-8")
+            proc = subprocess.run(
+                [sys.executable, str(SCRIPT), "abc123", "-o", str(cache / "o.srt")],
+                capture_output=True, text=True, env=cli_env(cache))
+        self.assertEqual(0, proc.returncode, proc.stderr)
+        got = numbers_in(proc.stderr)
+        self.assertEqual(5, got.get("header_all"), proc.stderr)
+        self.assertEqual(2, got.get("header_odd"), proc.stderr)
+
+    # Item 3: `complete: false` is read from the frontmatter only.
+
+    def test_incomplete_is_the_frontmatter_field_and_nothing_else(self):
+        long_name = "x" * 500
+        cases = {
+            "---\nid: a\ncomplete: false\n---\n[00:00] S: x\n": True,
+            f'---\nid: a\nname: "{long_name}"\ncomplete: false\n---\n[00:00] S: x\n': True,
+            "---\nid: a\ncomplete:false  \r\n---\n[00:00] S: x\n": True,
+            "---\nid: a\nnote: do not write complete: false here\ncomplete: true\n---\n": False,
+            "---\nid: a\ncomplete: true\n---\ncomplete: false\n[00:00] S: complete: false\n": False,
+            "complete: false\n[00:00] S: x\n": False,       # no frontmatter at all
+            # Never closed, so no block, but a file cut off part-way is the one
+            # this warning is for, and the old check fired here: still warns.
+            "---\ncomplete: false\n[00:00] S: x\n": True,
+            "---\nid: a\n[00:00] S: complete: false\n": False,
+        }
+        for text, want in cases.items():
+            with self.subTest(text=text[:60]):
+                self.assertIs(want, to_srt.marked_incomplete(text))
+
+    def test_a_long_name_no_longer_hides_the_incomplete_warning(self):
+        with tempfile.TemporaryDirectory() as d:
+            cache = pathlib.Path(d)
+            (cache / "abc123.md").write_text(
+                f'---\nid: abc123\nname: "{"x" * 500}"\ncomplete: false\n---\n\n[00:00] S: x\n',
+                encoding="utf-8")
+            err = subprocess.run(
+                [sys.executable, str(SCRIPT), "abc123", "-o", str(cache / "o.srt")],
+                capture_output=True, text=True, env=cli_env(cache)).stderr
+        self.assertIn("marked incomplete", err)
+
+    def test_a_cue_that_says_complete_false_is_not_a_warning(self):
+        with tempfile.TemporaryDirectory() as d:
+            cache = pathlib.Path(d)
+            (cache / "abc123.md").write_text(
+                "---\nid: abc123\ncomplete: true\n---\n\n[00:00] S: complete: false\n",
+                encoding="utf-8")
+            err = subprocess.run(
+                [sys.executable, str(SCRIPT), "abc123", "-o", str(cache / "o.srt")],
+                capture_output=True, text=True, env=cli_env(cache)).stderr
+        self.assertNotIn("incomplete", err)
+
+    # Item 6: the two docstrings named callers that no longer exist.
+
+    def test_the_test_only_helpers_do_not_claim_other_callers(self):
+        self.assertNotIn("other modules", to_srt.strip_frontmatter.__doc__)
+        self.assertNotIn("callers that genuinely", to_srt.parse_segments.__doc__)
+        for fn in (to_srt.strip_frontmatter, to_srt.parse_segments):
+            self.assertIn("Only tests call it", fn.__doc__)
+
+
 class TestThereIsOnlyOneParse(unittest.TestCase):
     """`parse_segments` must not become a second implementation.
 
