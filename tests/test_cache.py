@@ -253,6 +253,111 @@ class TestCmdStatus(CacheTestCase):
         self.assertEqual(out.strip().splitlines(), ["rec_a", "rec_b"])
 
 
+    # -- start-only copies (#91) ---------------------------------------------
+    # The MCP path cached `[HH:MM:SS.fff] Speaker N: …` lines before #67, with no
+    # end time inside the brackets, and nothing in a run said so. The content is
+    # the record: a copy none of whose leading brackets holds ` - ` is start-only.
+
+    START_ONLY = "[00:00:01.000] Speaker 1: hello\n[00:00:04.500] Speaker 2: hi there\n"
+    RANGED = "[00:00:01.000 - 00:00:03.000] Speaker 1: hello\n"
+
+    def _status_line(self, out: str, key: str):
+        return next((l for l in out.splitlines() if l.startswith(key)), None)
+
+    def test_start_only_copies_are_counted_and_named(self):
+        self._put("old1", body=self.START_ONLY)
+        self._put("old2", body=self.START_ONLY)
+        self._put("new1", body=self.RANGED)
+        out = self._capture_stdout(cache.cmd_status, argparse.Namespace(ids_only=False))
+        line = self._status_line(out, "start-only:")
+        self.assertIsNotNone(line, out)
+        self.assertTrue(line.startswith("start-only: 2 ("), line)
+        self.assertIn("fetch_one.py --id <id> --force rewrites one", line)
+        self.assertIn("old1, old2", line)
+        self.assertNotIn("new1", line)
+
+    def test_one_range_is_enough_to_not_be_start_only(self):
+        # The MCP path writes a point stamp for a segment Plaud returns with no
+        # end_time, so a mixed copy has end times and is not what #91 is about.
+        self._put("mixed", body=self.RANGED + "[00:00:05] Speaker 1: no end here\n")
+        out = self._capture_stdout(cache.cmd_status, argparse.Namespace(ids_only=False))
+        self.assertIsNone(self._status_line(out, "start-only:"), out)
+
+    def test_no_line_when_nothing_is_start_only(self):
+        self._put("new1", body=self.RANGED)
+        self._put("prose", body="no stamps in this one at all\n")
+        out = self._capture_stdout(cache.cmd_status, argparse.Namespace(ids_only=False))
+        self.assertIsNone(self._status_line(out, "start-only:"), out)
+
+    def test_a_missing_or_unreadable_transcript_is_not_start_only(self):
+        self._put("gone", body=self.START_ONLY)
+        (self.cache_dir / "gone.md").unlink()
+        self._put("bad", body=self.START_ONLY)
+        (self.cache_dir / "bad.md").write_bytes(b"\xff\xfe[00:00:01] x\n")
+        out = self._capture_stdout(cache.cmd_status, argparse.Namespace(ids_only=False))
+        self.assertIsNone(self._status_line(out, "start-only:"), out)
+
+    def test_a_long_list_of_ids_is_cut_and_says_how_many_more(self):
+        for i in range(7):
+            self._put(f"old{i}", body=self.START_ONLY)
+        line = self._status_line(
+            self._capture_stdout(cache.cmd_status, argparse.Namespace(ids_only=False)),
+            "start-only:")
+        self.assertTrue(line.startswith("start-only: 7 ("), line)
+        self.assertIn("old0, old1, old2, old3, old4 and 2 more", line)
+        self.assertNotIn("old5", line)
+
+    def test_bracketed_sound_labels_are_not_stamps(self):
+        # `[Music]` and `[Applause]` hold no time, so `to_srt` does not read them as
+        # cues; a copy of only such lines and prose has no start-only cue in it.
+        self._put("sounds", body="[Music]\n[Applause] \nsome prose\n")
+        out = self._capture_stdout(cache.cmd_status, argparse.Namespace(ids_only=False))
+        self.assertIsNone(self._status_line(out, "start-only:"), out)
+
+    def test_a_range_written_without_spaces_is_a_range(self):
+        # `to_srt.SEGMENT` reads `[a-b]` as a range, spaces or not.
+        self._put("tight", body="[00:00:01.000-00:00:02.000] Speaker 1: hello\n"
+                                "[00:00:02.000-00:00:04.500] Speaker 2: hi there\n")
+        out = self._capture_stdout(cache.cmd_status, argparse.Namespace(ids_only=False))
+        self.assertIsNone(self._status_line(out, "start-only:"), out)
+
+    def test_sound_labels_beside_point_stamps_do_not_hide_a_start_only_copy(self):
+        self._put("old1", body="[Music]\n" + self.START_ONLY)
+        out = self._capture_stdout(cache.cmd_status, argparse.Namespace(ids_only=False))
+        self.assertTrue((self._status_line(out, "start-only:") or "").startswith(
+            "start-only: 1 (old1"), out)
+
+    def test_the_detector_reads_lines_the_way_to_srt_does(self):
+        """The count is only right if it agrees with the parser that makes the
+        subtitles, so the same lines go through both."""
+        spec = importlib.util.spec_from_file_location(
+            "plaud_to_srt_for_cache_test", REPO_ROOT / "scripts" / "to_srt.py")
+        to_srt = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(to_srt)
+        self.assertEqual(to_srt._STAMP, cache._STAMP,
+                         "cache.py's copy of the stamp pattern drifted from to_srt's")
+        lines = ["[00:00:01.000] S: x", "[00:00:01.000 - 00:00:02.000] S: x",
+                 "[00:00:01.000-00:00:02.000] S: x", "[ 00:01 -00:02] x", "[00:01 - ] x",
+                 "[446:12] long", "[1:02:03,5] comma", "[00:01]x", "[00:01]", "[00:01]   ",
+                 "[Music]", "[Applause] clapping", "  [00:01] indented", "[00:01 junk] x",
+                 "[99:99] bad", "no bracket", "", "[00:01] S:"]
+        for line in lines:
+            with self.subTest(line=line):
+                m = to_srt._match_segment(line)
+                mine = cache._CUE_BRACKET.match(line)
+                self.assertEqual(bool(m), bool(mine), "cue or not")
+                if m:
+                    self.assertEqual(m.group("end") is not None, bool(mine.group("range")),
+                                     "range or point")
+
+    def test_ids_only_is_unchanged_by_start_only_copies(self):
+        # A start-only copy is still a whole transcript; --ids-only drives what a
+        # download skips, and a missing end time is not a reason to fetch again.
+        self._put("old1", body=self.START_ONLY)
+        out = self._capture_stdout(cache.cmd_status, argparse.Namespace(ids_only=True))
+        self.assertEqual(["old1"], out.split())
+
+
 # ===========================================================================
 # cmd_put
 # ===========================================================================
