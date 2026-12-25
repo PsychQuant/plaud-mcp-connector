@@ -57,6 +57,11 @@ def cases() -> dict[str, str]:
     return out
 
 
+def closing_rule() -> str:
+    """The paragraph after the list, which ends the section, soft wraps undone."""
+    return " ".join(section().strip().split("\n\n")[-1].split())
+
+
 NO_TRANSCRIPT = "A recording in the period has no transcript at Plaud"
 ABSENT = "Genuinely absent"
 
@@ -84,6 +89,10 @@ class TestTheListOfCasesIsComplete(unittest.TestCase):
                          "that is a claim about every recording, and the cache holds "
                          "nothing about the ones that were skipped")
 
+    def test_the_closing_rule_forbids_nobody_said_it(self):
+        self.assertIn('never report "nobody said it" when a recording that could hold it '
+                      'has no transcript', closing_rule())
+
 
 class TestTheNoTranscriptCaseCanBeActedOn(unittest.TestCase):
     def setUp(self):
@@ -92,6 +101,21 @@ class TestTheNoTranscriptCaseCanBeActedOn(unittest.TestCase):
 
     def test_it_says_downloading_again_does_not_help(self):
         self.assertIn("will skip it again", self.text)
+
+    def test_the_skip_lasts_only_while_there_is_no_transcript(self):
+        """Nothing remembers a skipped recording: once Plaud has the transcript, the same
+        download fetches it. "Still being made" is one of the three states, and that user
+        must not be told that downloading again is pointless."""
+        sentence = next(s for s in re.split(r"(?<=[.:;])\s", self.text)
+                        if "will skip it again" in s)
+        self.assertRegex(sentence, r"(?i)\b(as long as|while|until)\b",
+                         "the skip is stated without its limit")
+        self.assertIn("once Plaud has the transcript, downloading the period again "
+                      "fetches it", self.text)
+
+    def test_it_is_said_to_a_user_who_expected_a_match(self):
+        self.assertIn("Say this whenever the user expected a particular recording to match.",
+                      self.text)
 
     def test_it_says_the_search_line_does_not_count_it(self):
         self.assertIn("does not count it", self.text)

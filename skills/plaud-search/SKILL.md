@@ -107,15 +107,15 @@ Then distinguish these four, in this order:
   of reporting "not found", and offer to download that period.
 - **A recording in the period has no transcript at Plaud** → `plaud-download` skips
   such a recording (`skipped N — no transcript` in its report) and will skip it again
-  however many times the period is downloaded. It leaves nothing in the cache: the
+  for as long as Plaud has no transcript for it. It leaves nothing in the cache: the
   `searched …` line does not count it, and a month in the `covering …` list looks
   whole without it. Plaud's API cannot say which of these it is: never requested,
   still being made, or failed. If it was never requested, waiting brings nothing:
   the user opens the recording in Plaud, presses 產生 / Generate, then
-  立即產生 / Generate now (the second press is the one that starts it), and the
-  period is downloaded again once Plaud has made the transcript. Say this whenever
-  the user expected a particular recording to match. To find out whether there are
-  such recordings, offer to download the period again and read the
+  立即產生 / Generate now (the second press is the one that starts it). Whichever it
+  was, once Plaud has the transcript, downloading the period again fetches it. Say
+  this whenever the user expected a particular recording to match. To find out
+  whether there are such recordings, offer to download the period again and read the
   `skipped N — no transcript` line of the report.
 - **Genuinely absent** → only after the three above. The term is not in the
   transcripts that were searched (or ASR heard it differently — suggest a looser
