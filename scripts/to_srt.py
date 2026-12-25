@@ -1013,9 +1013,9 @@ def differing_sample(rec_id: str) -> dict | None:
                   f"nothing but control or format characters and were left "
                   f"out of the comparison.", file=sys.stderr)
     # Said again inside a refusal that the sides do not line up, because an
-    # emptied cue on one side is the usual reason for it and the refusal on
-    # its own reads as a missing segment. The line is in the file; it has no
-    # words once cleaned.
+    # emptied cue on one side can be the reason for it and the refusal on its
+    # own does not say so. It is not always the reason: the same cue emptied on
+    # both sides cancels out, and the times are there so that can be checked.
     emptied_note = "".join(
         f" The {name} transcript has {len(emptied)} cue(s) that held only "
         f"control or format characters ({_stamps(emptied)}); those lines are "
