@@ -337,5 +337,186 @@ class TestMoreWaysAnInputCanBeUnusable(AGateThatCannotReadItsInputMustNotSayClea
         self.assertNotIn("unexpected failure", r.stderr)
 
 
+class ScopesBeyondOtherPluginsSkills(unittest.TestCase):
+    """Other plugins' `skills/` are not the only names in the `/` menu. Their
+    `commands/` and the user's own ~/.claude/skills land there too, and a clean run
+    must say which scopes it still did not look at, so exit 0 is not read as
+    "no collision anywhere" (#80).
+
+    Every fixture lives under a temporary HOME laid out like ~/.claude, and the
+    script is pointed at it with --plugins-dir; the real home is never read."""
+
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tmp.cleanup)
+        self.tmp = pathlib.Path(self._tmp.name)
+        self.home = self.tmp / "home"
+        self.claude = self.home / ".claude"
+        self.cache = self.claude / "plugins" / "cache"
+        self.cache.mkdir(parents=True)
+        self.user_skills = self.claude / "skills"
+        self.repo = self.tmp / "repo"
+        (self.repo / "skills").mkdir(parents=True)
+        for name in ("plaud-download", "plaud-search"):
+            write_skill(self.repo / "skills", name)
+
+    def record(self, entries: dict):
+        import json
+        (self.claude / "plugins" / "installed_plugins.json").write_text(
+            json.dumps({"version": 2, "plugins": entries}), encoding="utf-8")
+
+    def install(self, plugin: str, *, skills=(), commands=()):
+        """An installed plugin with these skills and these commands/*.md files."""
+        base = self.cache / "mkt" / plugin / "1.0.0"
+        (base / "skills").mkdir(parents=True, exist_ok=True)
+        for s in skills:
+            write_skill(base / "skills", s)
+        if commands:
+            (base / "commands").mkdir(parents=True, exist_ok=True)
+            for c in commands:
+                (base / "commands" / f"{c}.md").write_text("---\ndescription: x\n---\nbody\n", encoding="utf-8")
+        return {"scope": "user", "version": "1.0.0", "installPath": str(base)}
+
+    def run_script(self, *extra, plugins_dir=None):
+        import os
+        env = dict(os.environ, HOME=str(self.home))
+        return subprocess.run(
+            [sys.executable, str(SCRIPT), "--repo", str(self.repo),
+             "--plugins-dir", str(plugins_dir or self.cache), *extra],
+            capture_output=True, text=True, env=env)
+
+    def last_line(self, r):
+        return r.stdout.strip().splitlines()[-1]
+
+    def test_another_plugins_command_with_our_name_is_a_collision(self):
+        self.record({"other@mkt": [self.install("other", commands=["plaud-search", "unrelated"])]})
+        r = self.run_script()
+        self.assertEqual(1, r.returncode, r.stdout + r.stderr)
+        self.assertIn("`plaud-search` is also a command of other@mkt", r.stdout)
+        self.assertNotIn("unrelated", r.stdout)
+
+    def test_the_cache_fallback_also_reads_commands(self):
+        self.install("other", commands=["plaud-download"])
+        r = self.run_script()
+        self.assertEqual(1, r.returncode, r.stdout + r.stderr)
+        self.assertIn("cache only", r.stderr)
+        self.assertIn("`plaud-download` is also a command of", r.stdout)
+
+    def test_a_user_level_skill_with_our_name_is_a_collision(self):
+        self.record({})
+        write_skill(self.user_skills, "my-search", declared="plaud-search")
+        write_skill(self.user_skills, "unrelated")
+        r = self.run_script()
+        self.assertEqual(1, r.returncode, r.stdout + r.stderr)
+        self.assertIn("`plaud-search` is also a user-level skill", r.stdout)
+        self.assertIn("my-search", r.stdout)
+        self.assertNotIn("unrelated", r.stdout)
+
+    def test_a_project_skill_is_compared_when_the_project_is_named(self):
+        self.record({})
+        project = self.tmp / "some-project"
+        write_skill(project / ".claude" / "skills", "plaud-download")
+        r = self.run_script("--project", str(project))
+        self.assertEqual(1, r.returncode, r.stdout + r.stderr)
+        self.assertIn("`plaud-download` is also a project skill", r.stdout)
+
+    def test_the_clean_result_ends_by_naming_what_it_did_not_scan(self):
+        self.record({"other@mkt": [self.install("other", skills=["x"], commands=["y"])]})
+        write_skill(self.user_skills, "z")
+        r = self.run_script()
+        self.assertEqual(0, r.returncode, r.stdout + r.stderr)
+        self.assertRegex(r.stdout, r"compared against 1 installed plugin")
+        last = self.last_line(r)
+        self.assertTrue(last.startswith("not covered: "), r.stdout)
+        self.assertIn("manifest", last)
+        self.assertIn(".claude/skills", last)        # projects not named with --project
+        self.assertNotIn("~/.claude/skills", last)   # the user level WAS scanned
+
+    def test_the_collision_result_also_ends_by_naming_what_it_did_not_scan(self):
+        self.record({"other@mkt": [self.install("other", skills=["plaud-search"])]})
+        r = self.run_script()
+        self.assertEqual(1, r.returncode, r.stdout + r.stderr)
+        self.assertTrue(self.last_line(r).startswith("not covered: "), r.stdout)
+
+    def test_naming_a_project_leaves_only_other_projects_on_the_not_covered_line(self):
+        self.record({})
+        project = self.tmp / "p"
+        (project / ".claude" / "skills").mkdir(parents=True)
+        (project / ".claude" / "commands").mkdir(parents=True)
+        r = self.run_script("--project", str(project))
+        self.assertEqual(0, r.returncode, r.stdout + r.stderr)
+        last = self.last_line(r)
+        self.assertNotIn("(name a project with --project)", last)
+        self.assertIn("projects not named with --project", last)
+        self.assertEqual("", r.stderr)
+
+    # -- review of the first version (#80) -----------------------------------
+
+    def test_a_project_that_is_not_a_directory_is_an_error_not_a_clean_result(self):
+        # A mistyped --project used to exit 0 and take project skills off the
+        # not-covered line, though nothing was read.
+        self.record({})
+        r = self.run_script("--project", str(self.tmp / "no-such-project"))
+        self.assertEqual(2, r.returncode, r.stdout + r.stderr)
+        self.assertIn("is not a directory", r.stderr)
+        self.assertNotIn("no collisions", r.stdout)
+
+    def test_a_project_with_no_claude_dirs_is_noted_and_has_nothing_to_compare(self):
+        self.record({})
+        project = self.tmp / "plain-project"
+        project.mkdir()
+        r = self.run_script("--project", str(project))
+        self.assertEqual(0, r.returncode, r.stdout + r.stderr)
+        self.assertIn("has no .claude/skills", r.stderr)
+        self.assertIn("has no .claude/commands", r.stderr)
+
+    def test_a_project_command_with_our_name_is_a_collision(self):
+        self.record({})
+        commands = self.tmp / "proj" / ".claude" / "commands"
+        commands.mkdir(parents=True)
+        (commands / "plaud-search.md").write_text("---\ndescription: x\n---\nbody\n", encoding="utf-8")
+        (commands / "unrelated.md").write_text("body\n", encoding="utf-8")
+        r = self.run_script("--project", str(self.tmp / "proj"))
+        self.assertEqual(1, r.returncode, r.stdout + r.stderr)
+        self.assertIn("`plaud-search` is also a project command", r.stdout)
+        self.assertNotIn("unrelated", r.stdout)
+
+    def test_without_a_project_project_commands_are_named_as_not_covered(self):
+        self.record({})
+        last = self.last_line(self.run_script())
+        self.assertIn("project .claude/skills and .claude/commands", last)
+
+    def test_a_user_skill_that_links_to_our_own_skill_is_not_a_collision(self):
+        # A maintainer who links ~/.claude/skills/plaud-search to this repo's skill
+        # to try it has one skill, not two.
+        self.record({})
+        self.user_skills.mkdir(parents=True)
+        (self.user_skills / "plaud-search").symlink_to(self.repo / "skills" / "plaud-search")
+        r = self.run_script()
+        self.assertEqual(0, r.returncode, r.stdout + r.stderr)
+        self.assertNotIn("plaud-search", r.stdout)
+
+    def test_user_skills_are_derived_only_from_a_dot_claude_layout(self):
+        # <x>/plugins/cache where <x> is not `.claude`: <x>/skills is not the
+        # user's skills, so it is neither read nor implied to have been.
+        other = self.tmp / "notclaude"
+        cache = other / "plugins" / "cache"
+        cache.mkdir(parents=True)
+        write_skill(other / "skills", "plaud-search")
+        r = self.run_script(plugins_dir=cache)
+        self.assertEqual(0, r.returncode, r.stdout + r.stderr)
+        self.assertIn("~/.claude/skills", self.last_line(r))
+
+    def test_outside_a_standard_layout_user_skills_are_named_as_not_covered(self):
+        # --plugins-dir that is not <home>/.claude/plugins/<dir>: there is no way to
+        # tell where the user's skills live, so the run must not imply it looked.
+        odd = self.tmp / "elsewhere"
+        odd.mkdir()
+        write_skill(self.user_skills, "plaud-search")
+        r = self.run_script(plugins_dir=odd)
+        self.assertEqual(0, r.returncode, r.stdout + r.stderr)
+        self.assertIn("~/.claude/skills", self.last_line(r))
+
+
 if __name__ == "__main__":
     unittest.main()
