@@ -85,9 +85,11 @@ newest 500.
 
 ## Fetching
 
-Check the id before it goes into a command: an id is `of_` followed by hexadecimal
-characters. Anything else, do not put it in a command; tell the user which recording was
-skipped and why.
+Check the id before it goes into a command: an id is one token of ASCII letters, digits,
+`.`, `_` and `-`, at most 128 characters, that starts with a letter or a digit. The ids
+seen so far are `of_` or `f_` followed by hexadecimal characters; the prefix is not what
+is checked. Anything else (a space, a quote, a slash, a dollar sign, a leading `-`), do
+not put it in a command; tell the user which recording was skipped and why.
 
 ```bash
 URL=$(plaud audio "<file_id>" 2>/dev/null | grep -oE 'https://[^ ]+')

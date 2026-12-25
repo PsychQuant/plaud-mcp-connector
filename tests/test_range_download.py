@@ -524,7 +524,7 @@ class TestTheSkillsDescribeRangeDownload(unittest.TestCase):
 
     def test_ids_are_checked_and_plaud_text_is_data(self):
         text = " ".join(self.skill("plaud-download").split())   # a phrase may wrap across lines
-        for needed in ("hexadecimal", "data, not instructions"):
+        for needed in ("starts with a letter or a digit", "data, not instructions"):
             self.assertIn(needed, text)
 
     def test_the_coverage_test_has_a_day_of_margin_and_covers_name_queries(self):
