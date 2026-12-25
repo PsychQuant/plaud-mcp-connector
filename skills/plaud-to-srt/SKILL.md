@@ -328,6 +328,13 @@ another one. What each means:
   with no text line is a blank flash in some players and malformed in others),
   but it means the cue count is one lower than the cache's line count, so
   relay it whenever the two are being compared.
+- **`transcript held nothing but control or format characters and were left
+  out of the comparison`** — the same thing on the `--preview-sources` path,
+  named per side (polished or verbatim). The line is in the file but has no
+  words once cleaned, so it takes no part in the pairing. When the comparison
+  is then refused, the refusal repeats it with the cue times; that is the
+  reason the two sides do not line up, not a missing sentence, so relay it as
+  such.
 - **`character(s) in the two lines above were removed or normalised before
   display`** — appears beside `--preview-sources`. The two lines you are about
   to quote are not byte-for-byte what the cache holds. The words are unchanged;
