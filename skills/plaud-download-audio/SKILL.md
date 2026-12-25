@@ -7,45 +7,28 @@ description: |
   audio from that meeting", "get me the original recording", "把那次錄音的音檔抓下來",
   "我要原始音檔", "export the audio so I can re-transcribe it". This is the
   recording as captured, not any of the things Plaud derived from it — not the
-  subtitles, not a document, not a summary. Reaches the audio through the
-  official CLI, which returns the link directly, and downloads the file rather
-  than handing over a link that expires.
+  subtitles, not a document, not a summary. Uses the official CLI or an
+  authorized Plaud MCP download. Saves the audio locally while the link is valid.
   Also triggers in the languages Plaud localises for (its own hreflang list):
   "Originalaufnahme herunterladen", "descargar el audio original", "télécharger l'audio original", "元の音声をダウンロード", "scarica l'audio originale", "originele audio downloaden", "baixar o áudio original", "tải âm thanh gốc", "ดาวน์โหลดเสียงต้นฉบับ", "muat turun audio asal", "تنزيل الصوت الأصلي".
 ---
 
 # Plaud Download Audio — get the recording itself back
 
-**Correction (2026-08-07).** An earlier version of this skill said the official
-MCP "has no tool for this at all". That was wrong, and it was wrong in an
-instructive way: there is no tool *named* `audio`, and that got treated as
-there being no *capability*. `get_file` returns a `presigned_url`, and Plaud's
-own `plaud-read` skill uses exactly that.
+Use the source the user selected. When available for the intended account,
+the CLI can download audio without passing a link through the conversation.
+V2 can retrieve download metadata separately from text. On Portal,
+`get_file` can include the entire transcript (140,970 characters in one
+measured response), so explain that cost first.
 
-What is actually true is a cost difference:
-
-| Path | To get the audio link | Response size (measured) |
-|---|---|---|
-| CLI `plaud audio <id>` | one call, one line back | a URL |
-| MCP `get_file <id>` | the URL is one field of the payload | **140,970 chars** — `source_list` alone is 135,268 |
-
-`get_file` embeds the transcript source, so reaching the audio through it means
-pulling a whole transcript into the model context to read one field. That is why
-this skill uses the CLI — not because the MCP cannot, but because it is the
-cheap door to the same room.
-
-This skill also **downloads the file**, where the official path hands you a link.
-The link expires (below), so which of those you want depends on whether you
-intend to keep the audio or just click once.
-
-## The one thing that will bite you
+## Temporary links
 
 `plaud audio` does not return a file. It returns a **presigned S3 URL**. Plaud's own
 tools say it expires in 24 hours (the CLI prints "This URL expires in 24 hours."), but
 the URL carries its own lifetime, `X-Amz-Expires=3600`: one hour. Measured 2026-10-15,
 CLI 0.3.14, on the ten newest recordings: all ten say 3600, and a link kept for 4 h 37 min
 was refused with HTTP 403 (when it stopped working between those two was not measured).
-Treat the link as good for about an hour.
+Use it immediately. Check V2 `download_expires_at` where provided and do not infer a fixed lifetime.
 
 ```
 Audio Download URL:
@@ -60,53 +43,73 @@ worst failure shape there is — the link looks fine and the download 403s.
 Download immediately, or fetch a fresh URL each time. Those are the only two
 correct patterns.
 
-## Prerequisites
+## Find and authorize the recording
 
-```bash
-command -v plaud >/dev/null || {
-  echo "This skill uses the official CLI — one call for the link."
-  echo "  npm install -g @plaud-ai/cli && plaud login"
-  echo "  (The MCP's get_file also carries a presigned_url, but returns ~141KB to do it.)"
-  exit 1
-}
-plaud me >/dev/null 2>&1 || echo "Run 'plaud login' — the CLI holds its own token, separate from the MCP's."
-```
+Use the name lookup in `plaud-download`. Check the selected account,
+workspace, recording name and date, and ask about ambiguous matches. A
+cache hit cannot verify current permission. The CLI and MCP have separate
+logins. Check the selected route before touching any link.
 
-The CLI and the MCP have **separate logins** (`~/.plaud/tokens.json` vs
-`~/.plaud/tokens-mcp.json`). "The MCP works but the CLI says unauthorised" is
-that, not a bug.
-
-## Finding the recording
-
-If the user names a recording rather than an id, find it the way `plaud-search`
-does — search the local cache, which matches on what was *said*, not just the
-name. Falling back to `plaud search` only matches names, and only across the
-newest 500.
+Follow only an explicit account-version or retirement redirect naming a
+visible replacement on the same authorization. Stop on a generic
+`PERMISSION_DENIED` or revocation. For `AUTH_REQUIRED` or `[AUTH_FAILED]`,
+use `plaud-login` for the affected connection. Never switch accounts or tools
+to bypass a failure.
 
 ## Fetching
 
-Check the id before it goes into a command: an id is `of_` followed by hexadecimal
-characters. Anything else, do not put it in a command; tell the user which recording was
-skipped and why.
+Before using a recording ID in a command, require a full match of
+`[A-Za-z0-9][A-Za-z0-9._-]{0,127}`. An ID is one token of ASCII letters, digits,
+`.`, `_` and `-`, at most 128 characters, that starts with a letter or a digit.
+Both `of_` and `f_` occur. Reject unsafe IDs and tell the user what was skipped.
+Keep names, content IDs, node IDs and all other Plaud text off the command line.
+
+**CLI.** The command below expects one signed HTTPS link on its own line.
+It feeds the link to curl over standard input with redirects disabled.
+Keep shell tracing off. Use the selected recording ID for `<file_id>`.
 
 ```bash
-URL=$(plaud audio "<file_id>" 2>/dev/null | grep -oE 'https://[^ ]+')
-[ -n "$URL" ] || { echo "no audio URL returned"; exit 1; }
-
-# The audio is Ogg for most recordings and MP3 for some (8 and 2 of the ten newest, 2026-10-15):
-# take the extension from the URL instead of assuming one.
-EXT=$(printf '%s' "${URL%%\?*}" | sed -E 's/.*\.([A-Za-z0-9]{1,5})$/\1/')
-EXT=$(printf '%s' "$EXT" | tr 'A-Z' 'a-z')
-case "$EXT" in ogg|mp3|m4a|wav|opus|aac|flac) ;; *) EXT=audio ;; esac
-
-DEST="${PLAUD_CACHE_DIR:-$HOME/.plaud-connector/cache}/audio"
-mkdir -p "$DEST"
-curl -fsSL "$URL" -o "$DEST/<file_id>.$EXT"   # download NOW — the link is good for about an hour
+(
+  set +x
+  set -eu
+  umask 077
+  reply=$(plaud audio "<file_id>")
+  url=$(printf '%s\n' "$reply" | sed -n '/^https:\/\//p')
+  case "$url" in
+    ''|*[[:space:][:cntrl:]]*|*\"*|*\\*) echo "Expected one audio URL" >&2; exit 1 ;;
+  esac
+  audio_path=${url%%\?*}
+  ext=$(printf '%s' "${audio_path##*.}" | tr 'A-Z' 'a-z')
+  case "$ext" in ogg|mp3|m4a|wav|opus|aac|flac) ;; *) ext=audio ;; esac
+  dest="${PLAUD_CACHE_DIR:-$HOME/.plaud-connector/cache}/audio"
+  mkdir -p "$dest"
+  tmp=$(mktemp "$dest/.incoming-XXXXXXXX")
+  trap 'rm -f "$tmp"' EXIT
+  http_code=$(printf 'url = "%s"\n' "$url" | curl -q --config - --globoff --proto '=https' \
+    -fs --max-time 600 -o "$tmp" -w '%{http_code}')
+  [ "$http_code" = 200 ] && [ -s "$tmp" ] || exit 1
+  mv "$tmp" "$dest/<file_id>.$ext"
+  wc -c "$dest/<file_id>.$ext"
+)
 ```
 
-Report the path and the size. Do **not** echo the URL back to the user as
-something to keep — it is a fetch token with a deadline, and handing it over
-invites exactly the stale-link failure above.
+**MCP.** Use `get_recording(file_id, include_downloads=true)` on V2. Verify
+`metadata.file_id`, then select the original `AUDIO` object in `contents`.
+A transcoded copy is a separate choice. Check `download_available` and read
+`download_url` for the selected object. Inline text availability is unrelated.
+Audio needs the `file-audio` grant. Private share-link reads cannot download
+audio. With Portal, use the recording's `get_file` and its `presigned_url`.
+
+Use a trusted host download facility that can save the selected HTTPS link
+directly and privately, without Plaud credentials, shell interpolation,
+logging or storing the URL. If unavailable, stop and report that limitation.
+Never paste the link into a terminal command or pass it to a third party.
+Use the destination below. Derive a safe extension from the URL path or
+save as `.audio` when the format is unknown.
+
+Report success only after verifying the nonempty local file. Give its path
+and size. On expiry, obtain a fresh link from the same authorized inventory.
+A permission refusal stops the operation and invalidates use of old links.
 
 ## Where it lands, and why not the repo
 
@@ -121,7 +124,7 @@ put it there instead. That is their filesystem and their call.
 ## Re-transcribing with a different engine
 
 Having the audio makes it possible to run a different ASR over it — `bestasr`
-is installed for exactly this kind of work.
+is one option if installed. Ask before starting any transcription.
 
 **State the result honestly.** Without a ground-truth transcript there is no
 accuracy number, so the claim you can make is *"here is what a different engine
@@ -137,7 +140,7 @@ For correcting Plaud's own transcript rather than replacing it, use
 
 | Symptom | Cause |
 |---|---|
-| `plaud: command not found` | CLI not installed. The MCP's `get_file` can substitute — its `presigned_url` field is the same link — but the response is ~141KB, so install the CLI if you will do this more than once |
-| `[AUTH_FAILED] Token invalid or expired` | CLI's own login expired. `plaud login` |
-| Download 403s | The URL expired. Get a fresh one; never reuse a stored URL |
-| No URL in output | The recording may still be processing, or has no audio (imported text) |
+| `plaud: command not found` | Offer the authorized MCP path after confirming account and context cost |
+| `[AUTH_FAILED]` | Use `plaud-login` for the CLI |
+| Download 403s | Stop. Check permission and expiry before requesting a new link |
+| No URL in output | No available audio link. The processing state is unknown |

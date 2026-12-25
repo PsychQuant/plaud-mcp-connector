@@ -1,6 +1,66 @@
 # Plaud's official surface, as measured
 
-What the official CLI and MCP actually do — not what `--help` says they do.
+## Current connector reference
+
+On 2026-12-16 UTC, npm resolved `@plaud-ai/mcp@latest` to 0.3.19. Its
+integrity matched the local npx lockfile. In a disposable home directory,
+we ran the installed stdio server and sent `initialize`,
+`notifications/initialized` and `tools/list`. The default catalog contained
+17 tools. With `PLAUD_WRITE_TOOLS_ENABLED=1` the catalog contained 26.
+These are **registered tools**. Availability on a specific account requires
+a compatible authorization, the right scopes and service support. The
+catalog check reads no recordings and exercises no writes.
+
+| Group | Names reported by 0.3.19 |
+|---|---|
+| Local session | `login`, `logout`, `get_current_user` |
+| Classic Portal reads | `list_files`, `get_file`, `get_transcript`, `get_note` |
+| V2 discovery | `list_recordings`, `search_files`, `search_recordings`, `list_folder`, `get_node`, `get_changes` |
+| V2 recording and content | `get_recording`, `get_recording_status`, `read_content`, `batch_read` |
+| Optional file and content writes | `create_folder`, `rename_node`, `move_nodes`, `restore_nodes`, `trash_nodes`, `update_content`, `trim_recording` |
+| Optional public links | `create_share_link`, `revoke_share_link` |
+
+### What changed for callers
+
+- The same local catalog serves both authorizations. For identity accounts,
+  `list_recordings` takes epoch-millisecond bounds and an opaque cursor.
+  For titles, check actual names on each page or verify candidates from
+  `search_files`. Content search can return snippets with limited coverage.
+  For body reads, select a readable object in `get_recording` and page
+  `read_content` using that file and content ID. Audio is a separate object
+  requested with `include_downloads`. `get_recording_status` can report an
+  unknown file state even when some content is readable.
+- Portal retains page-based date listing. A name scan can return
+  `next_scan_page`. A version-specific refusal can name the corresponding
+  read on the same authorization. A bare permission denial stops the task.
+  Do not infer identity, effective permissions or account upgrade from a
+  catalog alone. Availability after a change of account must be checked again.
+- The package's default identity scopes are `files-all file-sources file-notes
+  file-audio`. The local launch switch only controls registration.
+  `files-write` and `share-write` are separate grants. All nine write schemas
+  expose `dry_run`. A trash operation is reversible. A summary overwrite has
+  no version history. A trim produces a separate recording and can consume
+  quota. The catalog includes no upload or command to start processing an
+  existing recording. There is no permanent delete.
+- CLI 0.3.15 implements `plaud files --date-from ... --date-to ...`.
+  The helper checks both options and parses only the measured table shape.
+  The CLI filters a display date where supported and prints a creation date.
+  Names occupy 36 UTF-16 units and can be truncated. A mismatch in displayed
+  dates, an unexpected row, duplicate ID, error or paging limit fails the
+  listing. An empty page ends the current walk. It cannot guarantee a stable
+  historical snapshot. The CLI tests use synthetic output.
+
+These routes follow the locally installed package schemas, source and bundled
+workflow instructions. The seven official skill directory names in 0.3.19
+still match the list below. A real login, workspace permissions, account data
+and the effects of writes were outside this check. See the
+[connection and write setup](../README.md#optional-write-access).
+
+## Earlier measurements
+
+The dates and versions in the remaining sections matter. Read the 0.3.19
+catalog above for current routing. Older counts and missing fields describe
+only the versions and samples recorded below.
 
 **Measured 2026-08-07 against `@plaud-ai/cli` 0.3.7 (commit `bacaae9`) and
 `@plaud-ai/mcp` 0.3.7, on an authenticated personal account.** Four sections carry
@@ -12,8 +72,7 @@ filters](#list_files-with-filters-reports-its-own-scan-measured-2026-10-06) on 2
 against the release `@latest` pointed at that day (0.3.13), and it no longer describes a
 date-only call on 0.3.14 (see the version note in that section); [no folder or tag
 key](#no-folder-or-tag-key-in-the-official-responses-measured-2026-10-15) on 2026-10-15
-against MCP 0.3.14. Everything else on this page is 0.3.7 and has not been re-measured on a
-later release.
+against MCP 0.3.14. Unless noted, the remaining historical observations are from 0.3.7.
 
 Everything here was run. Where something was inferred rather than executed, it
 says so. These are observations of one release, not a contract Plaud has
@@ -379,8 +438,8 @@ was written against the older behaviour.
 
 ### No folder or tag key in the official responses (measured 2026-10-15)
 
-No field in the official MCP's responses has a name that suggests a folder or a tag, and
-no tool takes a parameter that names one. That is the whole claim: it is about key names,
+In the 0.3.14 sample, no response field suggested a folder or a tag, and
+no tool took a parameter naming one. This was a finding about key names,
 in a sample, on one account. The web app does group recordings into folders (observed
 2026-06-11 and recorded on #63 from the retired sibling plugin's issue; not re-checked
 here), and the same source says the web app implements a folder as a filter on tag ids, so
@@ -471,7 +530,8 @@ Re-measure after an upgrade.
 
 **A recording with no transcript returns a bare `[]`, not an object.** The two
 shapes are not interchangeable: reaching for `.next_cursor` on the empty case is
-reading a property of an array. Treat `[]` as "not transcribed yet, skip".
+reading a property of an array. Treat `[]` as "no visible transcript" and report
+the processing state as unknown unless the service supplies a reliable signal.
 
 ---
 

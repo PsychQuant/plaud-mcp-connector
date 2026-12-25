@@ -1,6 +1,9 @@
 skipped 9 — no transcript
-  Plaud's API cannot say which of these it is: never requested, still being
-  made, or failed. If a recording has sat here across several runs it is
-  almost certainly the first — open it in Plaud, press 產生 / Generate, then
-  立即產生 / Generate now. The second press is the one that starts it; stopping
-  after the first only opens the chooser.
+  The processing state is unknown. We cannot say whether transcription was
+  never requested, is still being made, or failed. Check the recording in
+  Plaud. If you want to request transcription and the app offers it, open
+  the chooser with 產生 / Generate, then choose 立即產生 / Generate now.
+  The last step sends the request and may use your Plaud quota.
+  Another option is to use `plaud-download-audio` and a local speech-to-text
+  engine, if one is installed. That text is what the other engine heard,
+  and nothing is written to Plaud.

@@ -22,16 +22,20 @@ from __future__ import annotations
 
 import pathlib
 import re
+import sys
 import unittest
 
 REPO = pathlib.Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(REPO / "scripts"))
+import fetch_one  # noqa: E402
+
 SKILLS = sorted((REPO / "skills").glob("*/SKILL.md"))
 
 FENCE = re.compile(r"```(?P<lang>[A-Za-z]*)\n(?P<body>.*?)```", re.S)
 ID_PLACEHOLDER = re.compile(r"<(?:file_)?id>")
-# The sentence every skill with an id in a shell block must carry before its first such block.
-# Whitespace-tolerant because these files are hard-wrapped and the sentence breaks across lines.
-ID_RULE = re.compile(r"`of_`\s+followed\s+by\s+hexadecimal")
+# Compare the literal full-match pattern with the parser, not with an observed
+# prefix: a new f_ id works everywhere except in the old instructions (#96).
+ID_RULE = "`" + fetch_one.ID_RE.pattern + "`"
 
 
 def shell_blocks(text: str):
@@ -57,10 +61,10 @@ class TestIdRule(unittest.TestCase):
                               if ID_PLACEHOLDER.search(body)), None)
                 if first is None:
                     continue
-                self.assertRegex(
-                    text[:first], ID_RULE,
-                    f"{skill.parent.name}: a shell block uses an id and no earlier text says an id "
-                    f"is `of_` followed by hexadecimal characters, to be checked before it is used")
+                self.assertIn(ID_RULE, text[:first], f"{skill.parent.name} must give the "
+                              "fetch_one full-match pattern before using an id")
+                self.assertNotRegex(text, r"`of_`\s+followed\s+by\s+hexadecimal",
+                                    "the old prefix rule would still skip f_ ids")
 
 
 class TestNothingFromPlaudNeedsQuoting(unittest.TestCase):

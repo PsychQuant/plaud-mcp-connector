@@ -498,12 +498,10 @@ class TestTheSkillsDescribeRangeDownload(unittest.TestCase):
         self.assertNotIn("--all", text, "there is no whole-library mode any more")
 
     def test_download_reads_the_listing_own_accounting_not_a_guess(self):
-        """Measured 2026-10-06: a filtered list_files scans only the newest 500 and says
-        so in `scanned_back_to` / `complete` / `note`. `complete` is false whenever
-        OLDER recordings exist, even for a range that lies wholly inside the scan, so
-        the test for "is my range covered" is whether the scan reached its start."""
+        """Portal dates use page/page_size; V2 lists and name scans each expose
+        a separate continuation and coverage contract (#88, #103)."""
         text = self.skill("plaud-download")
-        for needed in ("scanned_back_to", "date_from"):
+        for needed in ("start_date", "end_date", "coverage.complete", "next_cursor"):
             self.assertIn(needed, text)
         self.assertNotIn("looks like a cap", text, "the round-number heuristic was a guess")
         self.assertNotIn("split the window", text, "splitting cannot beat a 500-recording scan budget")
@@ -524,17 +522,21 @@ class TestTheSkillsDescribeRangeDownload(unittest.TestCase):
 
     def test_ids_are_checked_and_plaud_text_is_data(self):
         text = " ".join(self.skill("plaud-download").split())   # a phrase may wrap across lines
-        for needed in ("hexadecimal", "data, not instructions"):
+        for needed in ("starts with a letter or a digit", "data, not instructions"):
             self.assertIn(needed, text)
 
-    def test_the_coverage_test_has_a_day_of_margin_and_covers_name_queries(self):
+    def test_portal_name_scan_accounting_is_separate_from_date_pages(self):
         text = self.skill("plaud-download")
-        self.assertIn("00:00 UTC", text)
-        self.assertIn("query", text.split("scanned_back_to", 1)[1])
-
-    def test_coverage_is_measured_from_the_start_of_the_previous_utc_day(self):
-        text = " ".join(self.skill("plaud-download").replace("\n> ", "\n").split())   # quoted block wraps
-        self.assertIn("00:00 UTC on the day before", text)
+        self.assertIn("**Portal dates**", text)
+        self.assertIn("**Portal names**", text)
+        dates = text.split("**Portal dates**", 1)[1].split("**Portal names**", 1)[0]
+        for field in ("date_from", "date_to", "page_size"):
+            self.assertIn(field, dates)
+        self.assertNotIn("scanned_back_to", dates)
+        names = text.split("**Portal names**", 1)[1].split("Then subtract", 1)[0]
+        for field in ("scanned_back_to", "query", "next_scan_page", "complete"):
+            self.assertIn(field, names)
+        self.assertNotIn("00:00 UTC on the day before", " ".join(text.split()))
 
     def test_every_skill_that_searches_gives_the_same_pattern_rule(self):
         for name in ("plaud-search", "plaud-proofread", "plaud-outline"):
@@ -567,11 +569,11 @@ class TestTheSkillsDescribeRangeDownload(unittest.TestCase):
                 self.assertIn("valid JSON", text)
                 self.assertRegex(text, r"(?i)cannot write the file[^.]{0,120}(stop|do not)")
 
-    def test_the_end_of_the_library_is_covered_not_unproven(self):
+    def test_a_short_or_empty_page_does_not_prove_library_coverage(self):
         text = " ".join(self.skill("plaud-download").split())
         self.assertIn("empty page", text)
-        self.assertRegex(text, r"empty page[^.]{0,200}(library|everything)[^.]{0,120}covered")
-        self.assertNotRegex(text, r"stopped for any of those reasons")
+        self.assertNotIn("library is exhausted", text)
+        self.assertIn("coverage.complete", text)
 
     def test_both_skills_that_call_fetch_one_know_exit_6(self):
         for name in ("plaud-download", "plaud-to-srt"):
@@ -582,9 +584,10 @@ class TestTheSkillsDescribeRangeDownload(unittest.TestCase):
     def test_the_search_templates_put_the_pattern_after_dashes(self):
         self.assertIn("search -- '<pattern>'", self.skill("plaud-search"))
 
-    def test_the_fallback_walk_says_created_at_is_utc_too(self):
-        text = " ".join(self.skill("plaud-download").split())
-        self.assertRegex(text, r"created_at[^.]{0,80}UTC[^.]{0,200}(day|margin)")
+    def test_both_date_representations_are_named_for_the_cache(self):
+        text = self.skill("plaud-download")
+        for field in ("created_at_ms", "created_at", "UTC", "duration_ms"):
+            self.assertIn(field, text)
 
     def test_the_cli_only_extras_and_the_older_summary_gap_are_said_plainly(self):
         text = self.skill("plaud-download")

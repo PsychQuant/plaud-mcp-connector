@@ -3,8 +3,8 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>plaud-mcp-connector — search what was actually said</title>
-<meta name="description" content="An independent Claude Code plugin. Full-text search across Plaud transcript bodies and subtitle export — the things the official Plaud MCP cannot do.">
+<title>plaud-mcp-connector — transcript search and recording management</title>
+<meta name="description" content="Check Plaud connections, search downloaded transcripts, export subtitles and preview authorized recording changes with an independent Claude Code plugin.">
 <meta name="color-scheme" content="light dark">
 <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>🔎</text></svg>">
 <style>
@@ -113,12 +113,8 @@
     </select>
   </div>
     <span class="eyebrow" data-i18n="span1">Independent · not affiliated with Plaud Inc.</span>
-    <h1 data-i18n="hero1">You searched for &ldquo;budget&rdquo;.<br>Nothing came&nbsp;back.</h1>
-    <p class="lede" data-i18n="p1">
-      Not because nobody discussed the budget — because no recording is
-      <em>called</em> &ldquo;budget&rdquo;. Plaud's official MCP matches recording
-      <strong>names</strong>. This plugin matches what was <strong>said</strong>.
-    </p>
+    <h1 data-i18n="hero1">Find the moment.<br>Organize the recording.</h1>
+    <p class="lede" data-i18n="p1">Search downloaded Plaud transcripts by <strong>what was said</strong>. Check a recording’s status, export subtitles or preview a move to a new folder in Claude Code.</p>
 <pre><code>/plugin marketplace add PsychQuant/plaud-mcp-connector
 /plugin install plaud-mcp-connector@plaud-mcp-connector</code></pre>
   </div>
@@ -126,14 +122,8 @@
 
 <main class="wrap">
 
-<h2 data-i18n="h1">Three things you have tried to do</h2>
-<p data-i18n="p2">
-  Plaud announced its official MCP server on 6 August 2026; the package itself
-  (<code>@plaud-ai/mcp</code>) has been on npm since April. It is good, and this
-  plugin runs it unmodified, fetched from npm at launch — this is not a
-  replacement, and nothing of Plaud's is redistributed here. But its seven tools
-  are all read-only, and none of them looks inside a transcript.
-</p>
+<h2 data-i18n="h1">Working with your recordings</h2>
+<p data-i18n="p2">The plugin runs Plaud’s official MCP server. Use <code>plaud-login</code> to check your connection and <code>plaud-manage</code> to inspect cloud recordings. Changes are off by default and require the right permissions.</p>
 
 <div class="tablewrap">
 <table>
@@ -141,13 +131,18 @@
   <tbody>
     <tr>
       <th scope="row" data-i18n="th4">&ldquo;Which meeting was it where we agreed to split the budget?&rdquo;</th>
-      <td data-i18n="td1">Searches recording <strong>names</strong>. Nothing is named &ldquo;budget&rdquo;, so: no results. Plaud states the reach itself — <code>plaud search</code> &ldquo;scans up to 500 most recent recordings&rdquo;</td>
-      <td data-i18n="td2">Finds the sentence: which recording, what time, who said it</td>
+      <td data-i18n="td1">Content search can return candidate snippets when available. Coverage depends on your connection.</td>
+      <td data-i18n="td2">Search your downloaded transcripts offline and see the recording, timestamp and matching words.</td>
     </tr>
     <tr>
       <th scope="row" data-i18n="th5">&ldquo;I need captions for the lecture I recorded.&rdquo;</th>
-      <td data-i18n="td3">Gives you the transcript as text. No timings, so nothing a video editor can use</td>
-      <td data-i18n="td4">A timed <code>.srt</code> you drop straight into the edit</td>
+      <td data-i18n="td3">Supplies transcript text with timing when available.</td>
+      <td data-i18n="td4">Build a timed <code>.srt</code> from the transcript for your editor.</td>
+    </tr>
+    <tr>
+      <th scope="row" data-i18n="th6">“Move these two interviews into Research.”</th>
+      <td data-i18n="td5">Provides folder and file operations on authorized accounts.</td>
+      <td data-i18n="td6">Check the two recordings and destination, preview the move and confirm before applying it.</td>
     </tr>
     <tr>
       <th scope="row" data-i18n="th7">&ldquo;It heard the name wrong every single time.&rdquo;</th>
@@ -159,9 +154,7 @@
 </div>
 
 <h2 data-i18n="h2">Install</h2>
-<p data-i18n="p3">Tell Claude Code: <em>&ldquo;install plaud-mcp-connector&rdquo;</em>. It runs both
-commands, turns on auto-update, and installs the optional pieces only if you ask
-for something that needs them.</p>
+<p data-i18n="p3">Run both commands in Claude Code, then ask it to check your Plaud connection.</p>
 
 <pre><code>/plugin marketplace add PsychQuant/plaud-mcp-connector
 /plugin install plaud-mcp-connector@plaud-mcp-connector</code></pre>
@@ -174,10 +167,7 @@ for something that needs them.</p>
   <code>/plugin</code> → Marketplaces → plaud-mcp-connector → Enable auto-update.</p>
 </div>
 
-<p data-i18n="p5">Optional, and only when you need it: the official <code>@plaud-ai/cli</code> keeps
-transcripts out of the model context on libraries of hundreds. Ask Claude and it
-installs it. A Plaud account with Cloud Sync is
-the one thing nobody can install for you.</p>
+<p data-i18n="p5">Cloud access requires a Plaud account with Cloud Sync. The plugin uses Node.js 20+ and Python 3.10+. The optional <code>@plaud-ai/cli</code> has its own login and can save transcripts directly to disk.</p>
 
 <h2 data-i18n="h3">You want this if&hellip;</h2>
 <ul>
@@ -193,9 +183,7 @@ the one thing nobody can install for you.</p>
 
 <h2 data-i18n="h4">Limits, stated plainly</h2>
 <ul>
-  <li data-i18n="li4"><strong>Search covers what you downloaded.</strong> A recording you have not
-    downloaded is not searchable. Every search says which months it searched, so
-    “no match” is never the whole answer.</li>
+  <li data-i18n="li4"><strong>Offline search covers your downloads.</strong> A missing transcript or an incomplete download leaves a gap in the results.</li>
   <li data-i18n="li5"><strong>Completeness is tracked, not assumed.</strong> A recording whose fetch
     was cut short is marked incomplete, fetched again when a download names it, and flagged in results.
     This exists because v0.1.0 silently kept only each transcript's first page and
@@ -206,10 +194,7 @@ the one thing nobody can install for you.</p>
 </ul>
 
 <div class="note">
-  <p data-i18n="p6"><strong>Your recordings stay yours.</strong> Transcripts are cached on your own
-  machine and are never committed, uploaded, or sent anywhere except to the model
-  answering your question. Credentials live in your OAuth token store or the macOS
-  Keychain.</p>
+  <p data-i18n="p6"><strong>Check the scope before sharing.</strong> The cache stays on your machine. Text read through MCP goes through the model. Anyone with a live public link can read the content you select.</p>
 </div>
 
 </main>
@@ -244,110 +229,117 @@ the one thing nobody can install for you.</p>
   const I18N = {
   "en": {
     "span1": "Independent · not affiliated with Plaud Inc.",
-    "hero1": "You searched for &ldquo;budget&rdquo;.<br>Nothing came&nbsp;back.",
-    "p1": "Not because nobody discussed the budget — because no recording is\n      <em>called</em> &ldquo;budget&rdquo;. Plaud's official MCP matches recording\n      <strong>names</strong>. This plugin matches what was <strong>said</strong>.",
-    "h1": "Three things you have tried to do",
-    "p2": "Plaud announced its official MCP server on 6 August 2026; the package itself\n  (<code>@plaud-ai/mcp</code>) has been on npm since April. It is good, and this\n  plugin runs it unmodified, fetched from npm at launch — this is not a\n  replacement, and nothing of Plaud's is redistributed here. But its seven tools\n  are all read-only, and none of them looks inside a transcript.",
+    "hero1": "Find the moment.<br>Organize the recording.",
+    "p1": "Search downloaded Plaud transcripts by <strong>what was said</strong>. Check a recording’s status, export subtitles or preview a move to a new folder in Claude Code.",
+    "h1": "Working with your recordings",
+    "p2": "The plugin runs Plaud’s official MCP server. Use <code>plaud-login</code> to check your connection and <code>plaud-manage</code> to inspect cloud recordings. Changes are off by default and require the right permissions.",
     "th1": "What you wanted",
     "th2": "Official Plaud MCP",
     "th3": "With this plugin",
     "th4": "&ldquo;Which meeting was it where we agreed to split the budget?&rdquo;",
-    "td1": "Searches recording <strong>names</strong>. Nothing is named &ldquo;budget&rdquo;, so: no results. Plaud states the reach itself — <code>plaud search</code> &ldquo;scans up to 500 most recent recordings&rdquo;",
-    "td2": "Finds the sentence: which recording, what time, who said it",
+    "td1": "Content search can return candidate snippets when available. Coverage depends on your connection.",
+    "td2": "Search your downloaded transcripts offline and see the recording, timestamp and matching words.",
     "th5": "&ldquo;I need captions for the lecture I recorded.&rdquo;",
-    "td3": "Gives you the transcript as text. No timings, so nothing a video editor can use",
-    "td4": "A timed <code>.srt</code> you drop straight into the edit",
+    "td3": "Supplies transcript text with timing when available.",
+    "td4": "Build a timed <code>.srt</code> from the transcript for your editor.",
     "th7": "&ldquo;It heard the name wrong every single time.&rdquo;",
     "td7": "You get what the ASR produced, as-is",
     "td8": "A corrected copy beside the original — searchable, and labelled corrected so you never quote it as verbatim",
     "h2": "Install",
-    "p3": "Tell Claude Code: <em>&ldquo;install plaud-mcp-connector&rdquo;</em>. It runs both\ncommands, turns on auto-update, and installs the optional pieces only if you ask\nfor something that needs them.",
+    "p3": "Run both commands in Claude Code, then ask it to check your Plaud connection.",
     "p4": "<strong>Auto-update does not come on by itself.</strong> Claude Code ships\n  third-party marketplaces with auto-update <em>disabled</em>, so an install left\n  alone stays on the version it was installed at — including versions with the\n  search bugs we have since fixed. Ask Claude to enable it, or do it yourself:\n  <code>/plugin</code> → Marketplaces → plaud-mcp-connector → Enable auto-update.",
-    "p5": "Optional, and only when you need it: the official <code>@plaud-ai/cli</code> keeps\ntranscripts out of the model context on libraries of hundreds. Ask Claude and it\ninstalls it. A Plaud account with Cloud Sync is\nthe one thing nobody can install for you.",
+    "p5": "Cloud access requires a Plaud account with Cloud Sync. The plugin uses Node.js 20+ and Python 3.10+. The optional <code>@plaud-ai/cli</code> has its own login and can save transcripts directly to disk.",
     "h3": "You want this if&hellip;",
     "li1": "<strong>You have more recordings than you can remember.</strong> The moment you\n    think &ldquo;someone definitely said that&rdquo; and cannot place which recording,\n    name search has already failed you.",
     "li2": "<strong>You put recordings into video.</strong> Lectures, talks, interviews —\n    anything that needs captions rather than a wall of text.",
     "li3": "<strong>Your recordings are full of words the ASR has never met.</strong>\n    People's names, product names, jargon. Searching for them finds nothing, because\n    they were never transcribed correctly in the first place.",
     "h4": "Limits, stated plainly",
-    "li4": "<strong>Search covers what you downloaded.</strong> A recording you have not\n    downloaded is not searchable. Every search says which months it searched, so\n    “no match” is never the whole answer.",
+    "li4": "<strong>Offline search covers your downloads.</strong> A missing transcript or an incomplete download leaves a gap in the results.",
     "li5": "<strong>Completeness is tracked, not assumed.</strong> A recording whose fetch\n    was cut short is marked incomplete, fetched again when a download names it, and flagged in results.\n    This exists because v0.1.0 silently kept only each transcript's first page and\n    reported “no match” for words that were spoken.",
     "li7": "<strong>Proofreading has no accuracy figure.</strong> Without a ground-truth\n    transcript there is nothing to measure against. You will notice you can find\n    things; nobody can give you a number.",
-    "p6": "<strong>Your recordings stay yours.</strong> Transcripts are cached on your own\n  machine and are never committed, uploaded, or sent anywhere except to the model\n  answering your question. Credentials live in your OAuth token store or the macOS\n  Keychain.",
+    "p6": "<strong>Check the scope before sharing.</strong> The cache stays on your machine. Text read through MCP goes through the model. Anyone with a live public link can read the content you select.",
     "p7": "<strong>plaud-mcp-connector</strong> is an independent, community-built plugin.\n      It is <strong>not affiliated with, endorsed by, or supported by Plaud Inc.</strong>\n      “Plaud” is used only to say what this works with.",
     "p8": "Problems with this plugin belong in\n      <a href=\"https://github.com/PsychQuant/plaud-mcp-connector/issues\">the plaud-mcp-connector issue tracker</a>,\n      not with Plaud support. For Plaud's own integration see\n      <a href=\"https://docs.plaud.ai/plaud-mcp-cli/mcp\">docs.plaud.ai</a>.",
-    "p9": "<a href=\"https://github.com/PsychQuant/plaud-mcp-connector\">Source on GitHub</a> ·\n      MIT licensed"
-  }
-  ,
+    "p9": "<a href=\"https://github.com/PsychQuant/plaud-mcp-connector\">Source on GitHub</a> ·\n      MIT licensed",
+    "th6": "“Move these two interviews into Research.”",
+    "td5": "Provides folder and file operations on authorized accounts.",
+    "td6": "Check the two recordings and destination, preview the move and confirm before applying it."
+  },
   "zh-Hant": {
     "span1": "獨立專案 · 與 Plaud Inc. 無關",
-    "hero1": "你搜尋「預算」。<br>什麼都沒有。",
-    "p1": "不是因為沒人談過預算 —— 是因為<em>沒有一個錄音叫「預算」</em>。官方 Plaud MCP 比對的是錄音<strong>檔名</strong>。這個 plugin 比對的是<strong>說過的話</strong>。",
-    "h1": "你試過、然後失敗的三件事",
-    "p2": "Plaud 於 2026 年 8 月 6 日發表官方 MCP 伺服器；套件本身（<code>@plaud-ai/mcp</code>）四月就在 npm 上。它很好，而這個 plugin 原封不動地執行它 —— 執行時從 npm 取得，不是取代它，也沒有轉散布 Plaud 的任何東西。只是它的七個工具全部唯讀，而且沒有一個會看進逐字稿裡面。",
+    "hero1": "找出那句話，<br>整理那場錄音。",
+    "p1": "用說過的話搜尋已下載的 Plaud 逐字稿。在 Claude Code 裡查詢錄音處理進度、匯出字幕，或在搬移前先核對資料夾。",
+    "h1": "用 Plaud 外掛處理錄音",
+    "p2": "外掛會啟動 Plaud 官方 MCP 伺服器。用 <code>plaud-login</code> 檢查連線，用 <code>plaud-manage</code> 查看雲端錄音。寫入功能預設關閉，啟用後仍須取得對應授權。",
     "th1": "你想做的事",
     "th2": "官方 Plaud MCP",
-    "th3": "加上這個 plugin",
+    "th3": "使用這個外掛",
     "th4": "「哪次會議談到把預算拆成兩期？」",
-    "td1": "比對錄音<strong>檔名</strong>。沒有東西叫「預算」，所以：零結果。範圍也是 Plaud 自己寫的 —— <code>plaud search</code>「掃描最新的 500 筆錄音」",
-    "td2": "找到那句話：哪筆錄音、幾分幾秒、誰說的",
+    "td1": "有權限時可搜尋內容，取得可能符合的片段。搜尋範圍取決於連線狀態。",
+    "td2": "離線搜尋已下載的逐字稿，列出錄音、時間和符合的原文。",
     "th5": "「我要幫錄下來的講座上字幕。」",
-    "td3": "給你純文字逐字稿。沒有時間軸，剪輯軟體用不了",
-    "td4": "帶時間軸的 <code>.srt</code>，直接丟進剪輯",
+    "td3": "讀取逐字稿，保留服務提供的時間資訊。",
+    "td4": "將附時間的逐字稿轉成剪輯軟體可用的 <code>.srt</code> 字幕。",
     "th7": "「那個名字它每一次都聽錯。」",
     "td7": "ASR 產出什麼就是什麼",
     "td8": "校對副本與原文並存 —— 可搜尋，且標示為已校對，你不會誤把它當逐字原話引用",
     "h2": "安裝",
-    "p3": "對 Claude Code 說：<em>「幫我裝 plaud-mcp-connector」</em>。它會跑完兩條指令、打開自動更新，並且只在你真的需要時才裝選配的部分。",
-    "p4": "<strong>自動更新不會自己打開。</strong>Claude Code 對第三方 marketplace 預設<em>關閉</em>自動更新，所以裝完放著不管的話，你會一直停在安裝當下的版本 —— 包括那些搜尋有 bug、後來才修掉的版本。請 Claude 幫你打開，或自己來：<code>/plugin</code> → Marketplaces → plaud-mcp-connector → Enable auto-update。",
-    "p5": "選配，只在你需要時才裝：官方的 <code>@plaud-ai/cli</code> 讓數百筆錄音的逐字稿不必經過 model context。跟 Claude 說一聲它就會裝。唯一沒人能幫你裝的，是一個開了 Cloud Sync 的 Plaud 帳號。",
+    "p3": "在 Claude Code 依序執行以下兩行指令，再請它檢查 Plaud 連線。",
+    "p4": "如需自動更新，請開啟 <code>/plugin</code> → Marketplaces → plaud-mcp-connector → Enable auto-update。",
+    "p5": "雲端存取需要已開啟 Cloud Sync 的 Plaud 帳號。外掛使用 Node.js 20 以上版本及 Python 3.10 以上版本。另可安裝官方 <code>@plaud-ai/cli</code>，獨立登入後就能直接將逐字稿存入本機。",
     "h3": "你會想要它，如果……",
     "li1": "<strong>你的錄音多到自己記不住。</strong>當你心想「一定有人講過那句話」卻想不起是哪一筆的那一刻，檔名搜尋就已經幫不上忙了。",
     "li2": "<strong>你會把錄音放進影片。</strong>講座、演講、訪談 —— 任何需要字幕而不是一整面文字的東西。",
     "li3": "<strong>你的錄音裡全是 ASR 沒見過的詞。</strong>人名、產品名、行話。搜尋它們找不到，因為它們一開始就沒有被正確轉錄。",
     "h4": "限制，直說",
-    "li4": "<strong>搜尋只涵蓋你下載過的內容。</strong>沒下載的錄音搜不到。每次搜尋都會說明搜了哪幾個月，所以「找不到」從來不是完整的答案。",
+    "li4": "<strong>離線搜尋只涵蓋已下載的內容。</strong>沒有逐字稿或下載不完整的錄音，都可能讓搜尋漏掉某段談話。",
     "li5": "<strong>完整性是被追蹤的，不是被假設的。</strong>抓到一半被中斷的錄音會標記為不完整、之後的下載點到它時會重抓，並在結果中標示。這個機制存在，是因為 v0.1.0 曾經只保留每份逐字稿的第一頁，然後對說過的話回報「找不到」。",
     "li7": "<strong>校對沒有準確率數字。</strong>沒有 ground truth 就沒有東西可以量。你會發現東西找得到了；但沒有人能給你一個數字。",
-    "p6": "<strong>你的錄音仍然是你的。</strong>逐字稿快取在你自己的機器上，永遠不會被 commit、上傳或送到任何地方 —— 除了回答你問題的那個模型。憑證存在你的 OAuth token store 或 macOS Keychain。",
+    "p6": "<strong>分享前先確認範圍。</strong>快取保存在本機。透過 MCP 讀取的文字會經過模型。任何取得有效公開連結的人都能讀取你選擇分享的內容。",
     "p7": "<strong>plaud-mcp-connector</strong> 是一個獨立的、社群做的 plugin。它<strong>與 Plaud Inc. 無關，未經其背書，也不受其支援</strong>。使用「Plaud」一詞只是為了說明它能跟什麼搭配。",
     "p8": "這個 plugin 的問題請到 <a href=\"https://github.com/PsychQuant/plaud-mcp-connector/issues\">plaud-mcp-connector 的 issue tracker</a>，不要找 Plaud 支援。Plaud 自己的整合請見 <a href=\"https://docs.plaud.ai/plaud-mcp-cli/mcp\">docs.plaud.ai</a>。",
-    "p9": "<a href=\"https://github.com/PsychQuant/plaud-mcp-connector\">GitHub 原始碼</a> · MIT 授權"
-  }
-  ,
+    "p9": "<a href=\"https://github.com/PsychQuant/plaud-mcp-connector\">GitHub 原始碼</a> · MIT 授權",
+    "th6": "「把這兩場訪談移到研究資料夾。」",
+    "td5": "帳號取得授權後，可以管理錄音與資料夾。",
+    "td6": "核對兩筆錄音與目的地，預覽搬移結果，取得確認後才執行。"
+  },
   "ja": {
     "span1": "独立プロジェクト · Plaud Inc. とは提携していません",
-    "hero1": "「予算」で検索した。<br>何も出てこなかった。",
-    "p1": "誰も予算の話をしなかったからではありません —— <em>「予算」という名前の録音がない</em>からです。公式 Plaud MCP が照合するのは録音の<strong>名前</strong>。このプラグインが照合するのは<strong>話された内容</strong>です。",
-    "h1": "あなたが試して、できなかった三つのこと",
-    "p2": "Plaud は 2026 年 8 月 6 日に公式 MCP サーバーを発表しました。パッケージ自体（<code>@plaud-ai/mcp</code>）は 4 月から npm にあります。良いものですし、このプラグインはそれをそのまま実行します —— 起動時に npm から取得するだけで、置き換えでもなく、Plaud のものを再配布してもいません。ただ、七つのツールはすべて読み取り専用で、文字起こしの中を見るものは一つもありません。",
+    "hero1": "あの一言を探す。<br>録音を整理する。",
+    "p1": "ダウンロードした Plaud の文字起こしを発言内容で検索できます。Claude Code で処理状況の確認、字幕の書き出し、フォルダ移動のプレビューもできます。",
+    "h1": "録音の活用方法",
+    "p2": "このプラグインは Plaud 公式の MCP サーバーを使います。<code>plaud-login</code> で接続を確認し、<code>plaud-manage</code> でクラウド上の録音を管理します。書き込みは初期設定で無効で、利用には権限が必要です。",
     "th1": "やりたかったこと",
     "th2": "公式 Plaud MCP",
     "th3": "このプラグインを入れると",
     "th4": "「予算を二期に分けると決めたのはどの会議だったか」",
-    "td1": "録音の<strong>名前</strong>を検索します。「予算」という名前のものはないので、結果はゼロ。その範囲は Plaud 自身が明記しています —— <code>plaud search</code>「直近 500 件の録音を走査」",
-    "td2": "その一文を見つけます：どの録音の、何分何秒で、誰が言ったか",
+    "td1": "利用できる場合は、内容検索で候補の抜粋が得られます。検索範囲は接続によって異なります。",
+    "td2": "保存した文字起こしをオフラインで検索し、録音名、時刻、該当箇所を確認できます。",
     "th5": "「録画した講義に字幕を付けたい」",
-    "td3": "文字起こしをテキストで返します。タイムコードがないので動画編集では使えません",
-    "td4": "編集にそのまま入れられる、時間付きの <code>.srt</code>",
+    "td3": "タイムスタンプがあれば、文字起こしと一緒に取得できます。",
+    "td4": "時刻付きの文字起こしから編集用の <code>.srt</code> 字幕を作れます。",
     "th7": "「あの名前を毎回聞き間違えている」",
     "td7": "ASR が出したものがそのまま返ります",
     "td8": "修正版が原文と並んで残ります —— 検索でき、修正済みと明示されるので、逐語の引用と取り違えることがありません",
     "h2": "インストール",
-    "p3": "Claude Code にこう言うだけです：<em>「plaud-mcp-connector を入れて」</em>。両方のコマンドを実行し、自動更新を有効にし、必要になったときだけ任意の追加分を入れます。",
+    "p3": "Claude Code で以下の二つのコマンドを実行し、Plaud への接続確認を依頼してください。",
     "p4": "<strong>自動更新は勝手には有効になりません。</strong>Claude Code はサードパーティのマーケットプレイスの自動更新を既定で<em>無効</em>にします。放っておくとインストール時のバージョンのまま —— 検索に不具合があり、その後修正されたバージョンも含めて —— 留まります。Claude に頼むか、自分で：<code>/plugin</code> → Marketplaces → plaud-mcp-connector → Enable auto-update。",
-    "p5": "任意、必要なときだけ：公式の <code>@plaud-ai/cli</code> は数百件規模のライブラリで文字起こしをモデルのコンテキストの外に保ちます。Claude に言えば入れてくれます。誰も代わりに用意できないのは、Cloud Sync を有効にした Plaud アカウントだけです。",
+    "p5": "クラウドには Cloud Sync が有効な Plaud アカウントが必要です。Node.js 20 以上と Python 3.10 以上を使用します。任意で追加できる <code>@plaud-ai/cli</code> は別途ログインして文字起こしを直接保存できます。",
     "h3": "こういう人に向いています",
     "li1": "<strong>録音が多すぎて覚えていられない。</strong>「誰かが確かにそう言った」と思うのに、それがどの録音か思い出せない —— その時点で、名前の検索はもう役に立っていません。",
     "li2": "<strong>録音を動画にする。</strong>講義、講演、インタビュー —— 文字の壁ではなく字幕が要るもの。",
     "li3": "<strong>録音が ASR の知らない語だらけ。</strong>人名、製品名、専門用語。検索しても出てこないのは、そもそも正しく文字起こしされていないからです。",
     "h4": "限界を、正直に",
-    "li4": "<strong>検索が及ぶのはダウンロードした範囲だけ。</strong>ダウンロードしていない録音は検索できません。検索のたびにどの月を検索したかを示すので、「見つかりません」だけが答えになることはありません。",
+    "li4": "<strong>オフライン検索の対象は保存済みの内容です。</strong>文字起こしがない録音や未完了のダウンロードは検索結果に影響します。",
     "li5": "<strong>完全性は追跡されるもので、前提ではありません。</strong>途中で切れた取得は不完全と記録され、あとのダウンロードで指定されると再取得され、結果にも表示されます。この仕組みがあるのは、v0.1.0 が各文字起こしの最初のページだけを黙って保存し、話された言葉に対して「一致なし」と答えていたからです。",
     "li7": "<strong>校正に精度の数字はありません。</strong>正解となる文字起こしがなければ、測る対象がありません。見つかるようになったことは分かりますが、数字を出せる人はいません。",
-    "p6": "<strong>あなたの録音はあなたのものです。</strong>文字起こしはあなた自身のマシンにキャッシュされ、コミットも、アップロードも、どこかへの送信もされません —— あなたの質問に答えるモデル以外には。認証情報は OAuth トークンストアか macOS キーチェーンにあります。",
+    "p6": "<strong>共有の前に範囲を確認してください。</strong>キャッシュは端末に残ります。MCP で読み込むテキストはモデルを経由します。公開リンクを持つ人は有効期限内に選択した内容を閲覧できます。",
     "p7": "<strong>plaud-mcp-connector</strong> は独立した、コミュニティ製のプラグインです。<strong>Plaud Inc. とは提携しておらず、承認も、サポートも受けていません</strong>。「Plaud」の名は、何と組み合わせて使うものかを述べるためだけに使っています。",
     "p8": "このプラグインの問題は <a href=\"https://github.com/PsychQuant/plaud-mcp-connector/issues\">plaud-mcp-connector の issue tracker</a> へ。Plaud のサポートではありません。Plaud 自身の連携については <a href=\"https://docs.plaud.ai/plaud-mcp-cli/mcp\">docs.plaud.ai</a> をご覧ください。",
-    "p9": "<a href=\"https://github.com/PsychQuant/plaud-mcp-connector\">GitHub のソース</a> · MIT ライセンス"
+    "p9": "<a href=\"https://github.com/PsychQuant/plaud-mcp-connector\">GitHub のソース</a> · MIT ライセンス",
+    "th6": "「この二つの録音を研究フォルダに移して」",
+    "td5": "権限があれば録音やフォルダを操作できます。",
+    "td6": "録音と移動先を照合し、プレビューで内容を確認してから移動します。"
   }
   };
 
