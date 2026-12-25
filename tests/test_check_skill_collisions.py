@@ -7,11 +7,14 @@ cache and a fake repo and pin what the script reports against them, so the
 answer on a real machine is trustworthy.
 """
 
+import importlib.util
+import io
 import pathlib
 import subprocess
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 REPO = pathlib.Path(__file__).resolve().parent.parent
 SCRIPT = REPO / "scripts" / "check_skill_collisions.py"
@@ -516,6 +519,89 @@ class ScopesBeyondOtherPluginsSkills(unittest.TestCase):
         r = self.run_script(plugins_dir=odd)
         self.assertEqual(0, r.returncode, r.stdout + r.stderr)
         self.assertIn("~/.claude/skills", self.last_line(r))
+
+    # -- review of the second version (#80) ----------------------------------
+
+    def test_a_local_skill_folder_with_our_name_collides_whatever_name_it_declares(self):
+        # In ~/.claude/skills and a project's .claude/skills the folder name invokes the
+        # skill as well as the declared name does.
+        self.record({})
+        project = self.tmp / "proj"
+        write_skill(self.user_skills, "plaud-search", declared="something-else")
+        write_skill(project / ".claude" / "skills", "plaud-download", declared="another-name")
+        r = self.run_script("--project", str(project))
+        self.assertEqual(1, r.returncode, r.stdout + r.stderr)
+        self.assertIn("`plaud-search` is also a user-level skill", r.stdout)
+        self.assertIn("`plaud-download` is also a project skill", r.stdout)
+
+    def test_a_plugin_skill_folder_with_our_name_does_not_collide_when_it_declares_another(self):
+        # In a plugin the declared name replaces the folder name, so only it counts.
+        entry = self.install("other")
+        write_skill(pathlib.Path(entry["installPath"]) / "skills", "plaud-search", declared="something-else")
+        self.record({"other@mkt": [entry]})
+        r = self.run_script()
+        self.assertEqual(0, r.returncode, r.stdout + r.stderr)
+
+    def test_one_skill_reached_by_two_paths_is_listed_once(self):
+        self.record({})
+        write_skill(self.user_skills, "my-search", declared="plaud-search")
+        linked = self.tmp / "linked"
+        (linked / ".claude" / "skills").mkdir(parents=True)
+        (linked / ".claude" / "skills" / "my-search").symlink_to(self.user_skills / "my-search")
+        own = self.tmp / "own"
+        write_skill(own / ".claude" / "skills", "x", declared="plaud-download")
+        for projects, expected in (([self.home], 1), ([linked], 1), ([own, own / ".." / "own"], 2)):
+            with self.subTest(projects=projects):
+                r = self.run_script(*(a for p in projects for a in ("--project", str(p))))
+                self.assertEqual(1, r.returncode, r.stdout + r.stderr)
+                self.assertIn(f"{expected} name collision(s):", r.stdout)
+                self.assertEqual(1, r.stdout.count("`plaud-search` is also"), r.stdout)
+
+    def test_a_local_directory_that_cannot_be_listed_is_an_error_not_a_clean_result(self):
+        # Run in process with the read refused: root reads a mode-000 directory anyway.
+        self.record({})
+        project = self.tmp / "proj"
+        skills, commands = project / ".claude" / "skills", project / ".claude" / "commands"
+        for d in (self.user_skills, skills, commands):
+            d.mkdir(parents=True)
+        spec = importlib.util.spec_from_file_location("check_skill_collisions", SCRIPT)
+        checker = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(checker)
+        # A refused stat is what an unreadable .claude above the directory looks like.
+        for method, refused in (("iterdir", self.user_skills), ("iterdir", skills),
+                                ("iterdir", commands), ("stat", skills), ("stat", commands)):
+            real = getattr(pathlib.Path, method)
+
+            def refuse(path, *args, **kwargs):
+                if path == refused:
+                    raise PermissionError(13, "Permission denied", str(path))
+                return real(path, *args, **kwargs)
+
+            out, err = io.StringIO(), io.StringIO()
+            with self.subTest(method=method, refused=refused), \
+                    mock.patch.object(pathlib.Path, method, refuse), \
+                    mock.patch("sys.stdout", out), mock.patch("sys.stderr", err):
+                code = checker.main(["--repo", str(self.repo), "--plugins-dir", str(self.cache),
+                                     "--project", str(project)])
+                self.assertEqual(2, code, out.getvalue() + err.getvalue())
+                self.assertIn(f"{refused} could not be read", err.getvalue())
+                self.assertNotIn("no collisions", out.getvalue())
+
+    def test_the_not_covered_line_names_managed_synced_and_nested_skills(self):
+        # Claude Code also loads skills an organization deploys, skills synced from
+        # claude.ai, and .claude/skills above and below the project directory.
+        self.record({})
+        project = self.tmp / "proj"
+        (project / ".claude" / "skills").mkdir(parents=True)
+        write_skill(project / "pkg" / ".claude" / "skills", "plaud-search")
+        for extra in ((), ("--project", str(project))):
+            with self.subTest(extra=extra):
+                r = self.run_script(*extra)
+                self.assertEqual(0, r.returncode, r.stdout + r.stderr)
+                self.assertIn("managed settings", self.last_line(r))
+                self.assertIn("synced from claude.ai", self.last_line(r))
+        self.assertIn("parent directories and subdirectories of a project named with --project",
+                      self.last_line(r))
 
 
 if __name__ == "__main__":
