@@ -209,12 +209,12 @@ MUTANTS = {
         "    cues = []\n    for i, seg in enumerate(segments):",
         "    cues = []\n    _seen_texts: list[str] = []\n    for i, seg in enumerate(segments):"),
     "M42 differing_sample's ambiguous set becomes an order-preserving list": lambda s: sub(s,
-        "    ambiguous = {start for side in (polished, verbatim)\n",
+        "    ambiguous = {start for side, emptied in ((polished, polish_emptied),\n",
         "    _seen_starts: list[float] = []\n"
         "    for _side in (polished, verbatim):\n"
         "        for _s, _t, _a in _side:\n"
         "            if _s not in _seen_starts:\n                _seen_starts.append(_s)\n"
-        "    ambiguous = {start for side in (polished, verbatim)\n"),
+        "    ambiguous = {start for side, emptied in ((polished, polish_emptied),\n"),
     "M43 build_cues counts repeated timestamps with a list (main conversion path)": lambda s: sub(s,
         "        nxt = segments[i + 1][\"start\"] if i + 1 < len(segments) else None\n",
         "        if seg[\"start\"] in _starts_seen:\n            _dupes += 1\n"
