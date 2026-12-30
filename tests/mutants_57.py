@@ -137,11 +137,11 @@ MUTANTS = {
         "        stamped = []\n        for _l in dropped:\n"
         "            if CUE_SHAPED.match(_l):\n                stamped = stamped + [_l]\n"),
     "M31 _cue_lines' per-cue pairing goes quadratic (--preview-sources only)": lambda s: sub(s,
-        '    return ([(c["start"], b["text"], b["stripped"]) for c, b in zip(cues, built)],\n'
-        '            len(dropped), len(header_ate))\n',
-        '    _rows = []\n    for c, b in zip(cues, built):\n'
-        '        _rows = _rows + [(c["start"], b["text"], b["stripped"])]\n'
-        '    return (_rows, len(dropped), len(header_ate))\n'),
+        '    return ([(b["start"], b["text"], b["stripped"]) for b in built],\n'
+        '            len(dropped), len(header_ate), emptied)\n',
+        '    _rows = []\n    for b in built:\n'
+        '        _rows = _rows + [(b["start"], b["text"], b["stripped"])]\n'
+        '    return (_rows, len(dropped), len(header_ate), emptied)\n'),
     "M32 collapse_runs accumulation goes quadratic (the heaviest shape's own dominant cost)": lambda s: sub(sub(s,
         "            out.append(run)\n            continue\n",
         "            out = out + [run]\n            continue\n"),
@@ -209,12 +209,12 @@ MUTANTS = {
         "    cues = []\n    for i, seg in enumerate(segments):",
         "    cues = []\n    _seen_texts: list[str] = []\n    for i, seg in enumerate(segments):"),
     "M42 differing_sample's ambiguous set becomes an order-preserving list": lambda s: sub(s,
-        "    ambiguous = {start for side in (polished, verbatim)\n",
+        "    ambiguous = {start for side, emptied in ((polished, polish_emptied),\n",
         "    _seen_starts: list[float] = []\n"
         "    for _side in (polished, verbatim):\n"
         "        for _s, _t, _a in _side:\n"
         "            if _s not in _seen_starts:\n                _seen_starts.append(_s)\n"
-        "    ambiguous = {start for side in (polished, verbatim)\n"),
+        "    ambiguous = {start for side, emptied in ((polished, polish_emptied),\n"),
     "M43 build_cues counts repeated timestamps with a list (main conversion path)": lambda s: sub(s,
         "        nxt = segments[i + 1][\"start\"] if i + 1 < len(segments) else None\n",
         "        if seg[\"start\"] in _starts_seen:\n            _dupes += 1\n"
