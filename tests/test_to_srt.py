@@ -106,6 +106,9 @@ _NUMBER_PATTERNS = {
     "more_trims":        r"and (\d+) more cue end\(s\) corrected",
     "emptied_ledger":    r"(\d+) empty cue\(s\) removed",
     "emptied_warn":      r"⚠ (\d+) cue\(s\) held nothing but",
+    "preview_emptied":   r"⚠ (\d+) cue\(s\) in the \w+ transcript held nothing",
+    "refusal_emptied":   r"transcript has (\d+) cue\(s\) that held only",
+    "emptied_more":      r"\d\d:\d\d,\d{3} and (\d+) more\)",
     "preview_altered":   r"⚠ (\d+) character\(s\) in the two lines above",
     "preview_more":      r"…\(\+(\d+) more characters",
     "shape_digits":      r"opens with '[^']*?d\{(\d+)\}",
@@ -928,6 +931,134 @@ class TestPreviewSourcesRefusesToPairAfterADrop(unittest.TestCase):
                          f"a real difference stopped being reported: "
                          f"rc={proc.returncode} out={proc.stdout!r}")
 
+    # A cue whose text is nothing but a ZERO WIDTH SPACE: `SEGMENT` reads it as
+    # a cue (`\S` accepts U+200B), `sanitise` removes the character, and
+    # `build_cues` then leaves the cue out. No line is dropped, so the drop
+    # count stays 0 (#58).
+    EMPTIED = "[00:02] S: \u200b\n"
+
+    def test_each_cue_keeps_its_own_start_after_one_is_emptied(self):
+        """#58: the start came from `parse_transcript`'s list and the text from
+        `build_cues`' list, paired by position. `build_cues` leaves out a cue
+        whose text sanitises to nothing, so from that cue on every text carried
+        the start of the cue before it."""
+        with tempfile.TemporaryDirectory() as d:
+            path = pathlib.Path(d) / "polish" / "abc123.md"
+            path.parent.mkdir()
+            path.write_text("[00:01] S: first\n" + self.EMPTIED
+                            + "[00:03] S: third\n[00:04] S: fourth\n",
+                            encoding="utf-8")
+            with mock.patch.object(to_srt, "CACHE_DIR", pathlib.Path(d)):
+                lines, dropped, odd, emptied = to_srt._cue_lines(path)
+        self.assertEqual(
+            [(1.0, "S: first"), (3.0, "S: third"), (4.0, "S: fourth")],
+            [(start, text) for start, text, _ in lines],
+            "a text was returned with another cue's start")
+        self.assertEqual((0, 0), (dropped, odd))
+        self.assertEqual([2.0], emptied,
+                         "the emptied cue's start must come back, or the caller "
+                         "cannot count it in a duplicate group or name it")
+
+    def test_an_emptied_cue_on_one_side_does_not_pair_two_moments(self):
+        """End to end. With the starts shifted, the polished 00:03 line was
+        held against the verbatim 00:02 line, the two starts compared equal,
+        and the pair was printed as one sentence written two ways."""
+        proc = self._preview(
+            "[00:01] S: first\n" + self.EMPTIED
+            + "[00:03] S: third\n[00:04] S: fourth\n",
+            "[00:01] S: first\n[00:02] S: second\n[00:03] S: third\n")
+        self.assertNotIn("second", proc.stdout,
+                         f"00:03 was paired against 00:02: {proc.stdout!r}")
+        self.assertNotIn("third", proc.stdout,
+                         f"same pair, other side: {proc.stdout!r}")
+        self.assertEqual(3, proc.returncode, f"{proc.stdout!r} {proc.stderr!r}")
+        self.assertIn("diverge at 00:00:02,000", proc.stderr,
+                      f"refused without naming where the two sides part: "
+                      f"{proc.stderr!r}")
+
+    def test_the_same_emptied_cue_on_both_sides_still_compares(self):
+        """Both sides leave the same cue out, so the remaining cues are the same
+        moments and the difference at 00:03 is still the one shown."""
+        proc = self._preview(
+            "[00:01] S: first\n" + self.EMPTIED + "[00:03] S: thinned\n",
+            "[00:01] S: first\n" + self.EMPTIED + "[00:03] S: um, thinned\n")
+        self.assertEqual(0, proc.returncode, f"{proc.stdout!r} {proc.stderr!r}")
+        self.assertIn("um, thinned", proc.stdout)
+
+    def test_an_emptied_cue_still_makes_its_timestamp_a_duplicate(self):
+        """#58 verify, finding 1. Polished has two cues at 00:02 and cleaning
+        empties one; counting only the survivor made 00:02 look unique, so
+        `p2` was paired with the verbatim `v1` by position and shown as one
+        sentence written two ways. Before #58 this was refused by accident."""
+        proc = self._preview(
+            "[00:01] S: a\n" + self.EMPTIED + "[00:02] S: p2\n[00:03] S: c\n",
+            "[00:01] S: a\n[00:02] S: v1\n[00:03] S: c\n")
+        self.assertEqual(3, proc.returncode, f"{proc.stdout!r} {proc.stderr!r}")
+        self.assertNotIn("p2", proc.stdout, f"a pair was shown: {proc.stdout!r}")
+        self.assertNotIn("v1", proc.stdout, f"a pair was shown: {proc.stdout!r}")
+        self.assertIn("more than once", proc.stderr, proc.stderr)
+
+    def test_each_side_emptying_a_different_cue_of_one_group_pairs_nothing(self):
+        """The same group, emptied on both sides but at different places in
+        it. The survivors are two different sentences."""
+        proc = self._preview(
+            "[00:01] S: a\n" + self.EMPTIED + "[00:02] S: p2\n[00:03] S: c\n",
+            "[00:01] S: a\n[00:02] S: v1\n" + self.EMPTIED + "[00:03] S: c\n")
+        self.assertEqual(3, proc.returncode, f"{proc.stdout!r} {proc.stderr!r}")
+        self.assertNotIn("p2", proc.stdout, f"a pair was shown: {proc.stdout!r}")
+
+    def test_an_emptied_cue_is_counted_and_named_on_stderr(self):
+        """#58 verify, findings 2 and 3. This path left the cue out with nothing
+        counted, and the refusal that followed said the counts differ, with no
+        time and no cause. Both now name the emptied cue and why."""
+        proc = self._preview(
+            "[00:01] S: first\n" + self.EMPTIED + "[00:03] S: third\n",
+            "[00:01] S: first\n[00:02] S: second\n[00:03] S: third\n")
+        self.assertEqual(3, proc.returncode, f"{proc.stdout!r} {proc.stderr!r}")
+        self.assertIn("1 cue(s) in the polished transcript held nothing but "
+                      "control or format characters", proc.stderr, proc.stderr)
+        got = numbers_in(proc.stderr)
+        self.assertEqual(1, got.get("preview_emptied"), proc.stderr)
+        self.assertEqual(1, got.get("refusal_emptied"), proc.stderr)
+        refusal = [l for l in proc.stderr.splitlines()
+                   if l.startswith("⚠ no source comparison to show:")]
+        self.assertEqual(1, len(refusal), proc.stderr)
+        self.assertIn("different cue counts", refusal[0])
+        self.assertIn("00:00:02,000", refusal[0],
+                      "the refusal does not say where the emptied cue is")
+        self.assertIn("no text once cleaned", refusal[0],
+                      "the refusal does not say that cleaning removed it")
+
+    def test_many_emptied_cues_are_counted_and_the_times_cut_short(self):
+        """Four emptied cues on the verbatim side: the count is 4 in both
+        places, three times are shown, and the rest are counted."""
+        emptied = "".join(f"[00:0{i}] S: \u200b\n" for i in (2, 3, 4, 5))
+        proc = self._preview("[00:01] S: first\n[00:06] S: last\n",
+                             "[00:01] S: first\n" + emptied
+                             + "[00:06] S: last, um\n")
+        got = numbers_in(proc.stderr)
+        self.assertEqual(0, proc.returncode, f"{proc.stdout!r} {proc.stderr!r}")
+        self.assertEqual(4, got.get("preview_emptied"), proc.stderr)
+        self.assertIsNone(got.get("refusal_emptied"),
+                          "a pair came back, so there is no refusal to explain")
+        proc = self._preview("[00:01] S: first\n[00:03] S: other\n[00:06] S: last\n",
+                             "[00:01] S: first\n" + emptied
+                             + "[00:06] S: last, um\n")
+        got = numbers_in(proc.stderr)
+        self.assertEqual(3, proc.returncode, f"{proc.stdout!r} {proc.stderr!r}")
+        self.assertEqual(4, got.get("refusal_emptied"), proc.stderr)
+        self.assertEqual(1, got.get("emptied_more"), proc.stderr)
+        self.assertIn("00:00:02,000, 00:00:03,000, 00:00:04,000 and 1 more",
+                      proc.stderr, proc.stderr)
+
+    def test_no_emptied_cue_prints_no_emptied_line(self):
+        """The count is for files that have the problem; a clean pair says
+        nothing new."""
+        proc = self._preview("[00:01] S: thinned\n",
+                             "[00:01] S: um, thinned\n")
+        self.assertEqual(0, proc.returncode, f"{proc.stdout!r} {proc.stderr!r}")
+        self.assertNotIn("control or format characters", proc.stderr)
+
 
 class TestTheCueCountCarriesItsOwnCaveat(unittest.TestCase):
     """#50's harm was a plausible number reported as success.
@@ -1420,6 +1551,85 @@ class TestWrapCueText(unittest.TestCase):
                     f"{raw[:20]!r} at {limits} -> "
                     f"{to_srt.wrap_cue_text(collapsed, limits)!r}")
 
+    # Chinese lines with English terms, numbers and abbreviations in them
+    # (#102). Invented sentences; every one of them is a "cjk" line.
+    MIXED = [
+        "這個方法在統計學裡面我們通常把它叫做 standard deviation 也就是標準差",
+        "請大家先把第二章看完然後下星期我們會談 sampling 跟 variance",
+        "顯著水準這個數字我們一般都會把它設定成 0.05 或者是設成 0.01",
+        "我們會先用SPSS來跑這個分析然後再用Excel整理結果給大家看",
+        "這一題的答案如果寫成 t-test 或者 Student's t 兩種我都會給分數",
+        "所以我們把樣本數設成n=120然後重複抽樣1000次看看結果怎麼樣",
+    ]
+    MIXED_WIDTHS = [None, {"latin": 42, "cjk": 8}, {"latin": 42, "cjk": 12},
+                    {"latin": 42, "cjk": 15}, {"latin": 42, "cjk": 30}]
+
+    def test_a_cjk_line_never_breaks_inside_a_latin_word_or_a_number(self):
+        """#102: the "cjk" branch cut every `limit` characters wherever that
+        fell, so `standard` came out as `s` and `tandard`, and `Excel` as `E`
+        and `xcel`. A break may fall between two full-width characters, next
+        to a space, or where a term meets a full-width character — not between
+        two characters of the same term."""
+        narrow = re.compile(r"[0-9A-Za-z.'=\-]")
+        for text in self.MIXED:
+            self.assertEqual("cjk", to_srt.detect_script(text), text)
+            for limits in self.MIXED_WIDTHS:
+                out = to_srt.wrap_cue_text(text, limits)
+                self.assertIn("\n", out, f"{text!r} at {limits} was not wrapped")
+                lines = out.split("\n")
+                for before, after in zip(lines, lines[1:]):
+                    self.assertFalse(
+                        narrow.match(before[-1]) and narrow.match(after[0]),
+                        f"a term was cut in two at {limits}: {before!r} / "
+                        f"{after!r} in {out!r}")
+
+    def test_a_mixed_cjk_line_loses_nothing_and_has_no_blank_line(self):
+        """The two properties the width-break already had, on the text it had
+        never been given: taking the newlines out gives the input back, and no
+        line is whitespace alone."""
+        for text in self.MIXED:
+            for limits in self.MIXED_WIDTHS + [{"latin": 42, "cjk": 1},
+                                               {"latin": 42, "cjk": 3}]:
+                out = to_srt.wrap_cue_text(text, limits)
+                self.assertEqual(text, out.replace("\n", ""), f"at {limits}")
+                for line in out.split("\n"):
+                    self.assertTrue(line.strip(), f"{out!r} at {limits}")
+
+    def test_a_mixed_cjk_line_stays_within_the_width_when_every_term_fits(self):
+        """Moving a term to the following line must not be paid for with a
+        line that is too long. A space the line ends with is not counted: it
+        is kept there so nothing is lost, and it shows as nothing."""
+        for text in self.MIXED:
+            for limits in self.MIXED_WIDTHS[2:]:      # every term fits in 12
+                limit = (limits or to_srt.LINE_LIMITS)["cjk"]
+                out = to_srt.wrap_cue_text(text, limits)
+                for line in out.split("\n"):
+                    self.assertLessEqual(len(line.rstrip()), limit,
+                                         f"{line!r} in {out!r} at {limits}")
+
+    def test_a_term_longer_than_a_line_is_left_whole_on_its_own_line(self):
+        """What the Latin branch does with a word longer than its width: a
+        long line rather than a cut word."""
+        text = "這個很長的英文字我們把它叫做 internationalization 意思其實就是國際化的處理方式"
+        self.assertEqual("cjk", to_srt.detect_script(text))
+        out = to_srt.wrap_cue_text(text, {"latin": 42, "cjk": 8})
+        self.assertIn("internationalization",
+                      [line.strip() for line in out.split("\n")], out)
+        self.assertEqual(text, out.replace("\n", ""))
+
+    def test_text_that_is_all_full_width_still_breaks_exactly_by_width(self):
+        """Nothing changes for a line with no term in it: every `limit`
+        characters, as before, full-width punctuation included."""
+        for text in ["預算" * 40, "よろしく" * 20,
+                     "我們今天要講的是，記憶的兩個系統。然後呢，下星期再講第三個系統的部分"]:
+            for limit in (1, 4, 7, 20, 60):
+                expected = "\n".join(text[i:i + limit]
+                                     for i in range(0, len(text), limit))
+                self.assertEqual(
+                    expected,
+                    to_srt.wrap_cue_text(text, {"latin": 42, "cjk": limit}),
+                    f"{text[:8]!r} at {limit}")
+
     def test_wrapping_is_applied_when_rendering(self):
         cues = [{"start": 0.0, "end": 4.0,
                  "text": "we agreed to split the budget across two quarters and revisit in March"}]
@@ -1801,6 +2011,143 @@ class TestTheIncompleteGuardCanFireOnTheDefaultSource(unittest.TestCase):
                       f"the transcript is marked incomplete and the subtitles come "
                       f"from the polish beside it, which carries no frontmatter to "
                       f"say so — the warning could not fire: {err!r}")
+
+
+class TestTheRound19TailOfIssue50(unittest.TestCase):
+    """#56 items 1, 2, 3 and 6: four things round 19 found that rounds 20-21
+    did not reach. Items 4 and 5 are other branches' work."""
+
+    def _built(self, text: str, stats: dict | None = None) -> list[dict]:
+        return to_srt.build_cues(
+            [{"start": 0.0, "end": None, "speaker": "", "text": text}], stats=stats)
+
+    # Item 1: ZERO WIDTH SPACE and MONGOLIAN VOWEL SEPARATOR.
+
+    def test_a_zero_width_space_between_two_characters_is_kept_as_it_came(self):
+        """Neither deleted (`weagreed`, a word nobody said) nor turned into a
+        space, which would put a gap into Thai, CJK or a URL where the producer
+        marked only a place a line may break."""
+        for text in ("we\u200bagreed", "\u0e20\u0e32\u0e29\u0e32\u200b\u0e44\u0e17\u0e22",
+                     "\u6771\u4eac\u200b\u5927\u962a", "a\u200b\u200bb",
+                     "example.com/a\u200b/b"):
+            with self.subTest(text=text):
+                out = self._built(text)[0]
+                self.assertEqual(text, out["text"],
+                                 "ZWSP between two characters was deleted or spaced")
+                self.assertEqual(0, out["stripped"], "nothing was removed, so nothing counts")
+
+    def test_a_zero_width_space_at_an_edge_or_beside_whitespace_goes_and_counts_once(self):
+        for text, want in (("\u200bword", "word"), ("word\u200b", "word"),
+                           ("we \u200bagreed", "we agreed"), ("we\u200b agreed", "we agreed"),
+                           ("we\u200b\u200b\tagreed", "we agreed"),
+                           ("we\x07\u200b agreed", "we agreed")):
+            with self.subTest(text=text):
+                out = self._built(text)[0]
+                self.assertEqual(want, out["text"])
+                removed = text.count("\u200b") + text.count("\x07")
+                spaces = sum(1 for c in text if c.isspace() and c != " ")
+                self.assertEqual(removed + spaces, out["stripped"],
+                                 "each removed or changed character counts once, never twice")
+
+    def test_a_cue_of_nothing_but_zero_width_space_is_still_an_empty_cue(self):
+        stats: dict = {}
+        self.assertEqual([], self._built("\u200b", stats))
+        self.assertEqual(1, stats.get("emptied"))
+        self.assertEqual(1, stats.get("stripped_in_emptied"))
+
+    def test_the_mongolian_vowel_separator_is_kept_inside_its_word(self):
+        word = "\u1828\u1820\u1837\u1824\u180e\u1820"   # the separator before a final vowel
+        out = self._built(word)[0]
+        self.assertEqual(word, out["text"])
+        self.assertEqual(0, out["stripped"])
+
+    def test_the_issues_own_mongolian_separator_case_passes_through_unchanged(self):
+        """#56 asked for U+180E to be treated as a separator, like U+200B. It is
+        not one: Unicode 6.3 moved it from Zs to Cf, and it only selects the
+        form of the vowel after it. So `we<MVS>agreed` keeps it, uncounted."""
+        out = self._built("we\u180eagreed")[0]
+        self.assertEqual("we\u180eagreed", out["text"])
+        self.assertEqual(0, out["stripped"])
+
+    # Item 2: a `key:` line whose value opens with a time.
+
+    def test_dialogue_in_a_key_value_shape_is_a_header_oddity(self):
+        self.assertEqual(["Alice: [00:00] opening statement", "Bob:(00:10) response"],
+                         to_srt.header_oddities(
+                             ["---", "id: abc123", "Alice: [00:00] opening statement",
+                              "Bob:(00:10) response", "---"]))
+
+    def test_what_cache_py_writes_is_still_not_odd(self):
+        self.assertEqual([], to_srt.header_oddities(
+            ["---", "id: abc123", 'name: "[00:00] standup"', "created_at: 2026-10-01T09:30:00",
+             "duration_ms: 3600000", "complete: true", "pages: 1",
+             "indexed_at: 2026-10-01T10:00:00", "---"]))
+
+    def test_a_header_that_swallowed_dialogue_is_no_longer_silent(self):
+        """Round 19's repro: before, both files gave `wrote 1 cues (5 header)` and
+        an empty stderr."""
+        with tempfile.TemporaryDirectory() as d:
+            cache = pathlib.Path(d)
+            (cache / "abc123.md").write_text(
+                "---\nid: abc123\nAlice: [00:00] opening statement\nBob: [00:10] response\n"
+                "---\n[00:20] S: kept\n", encoding="utf-8")
+            proc = subprocess.run(
+                [sys.executable, str(SCRIPT), "abc123", "-o", str(cache / "o.srt")],
+                capture_output=True, text=True, env=cli_env(cache))
+        self.assertEqual(0, proc.returncode, proc.stderr)
+        got = numbers_in(proc.stderr)
+        self.assertEqual(5, got.get("header_all"), proc.stderr)
+        self.assertEqual(2, got.get("header_odd"), proc.stderr)
+
+    # Item 3: `complete: false` is read from the frontmatter only.
+
+    def test_incomplete_is_the_frontmatter_field_and_nothing_else(self):
+        long_name = "x" * 500
+        cases = {
+            "---\nid: a\ncomplete: false\n---\n[00:00] S: x\n": True,
+            f'---\nid: a\nname: "{long_name}"\ncomplete: false\n---\n[00:00] S: x\n': True,
+            "---\nid: a\ncomplete:false  \r\n---\n[00:00] S: x\n": True,
+            "---\nid: a\nnote: do not write complete: false here\ncomplete: true\n---\n": False,
+            "---\nid: a\ncomplete: true\n---\ncomplete: false\n[00:00] S: complete: false\n": False,
+            "complete: false\n[00:00] S: x\n": False,       # no frontmatter at all
+            # Never closed, so no block, but a file cut off part-way is the one
+            # this warning is for, and the old check fired here: still warns.
+            "---\ncomplete: false\n[00:00] S: x\n": True,
+            "---\nid: a\n[00:00] S: complete: false\n": False,
+        }
+        for text, want in cases.items():
+            with self.subTest(text=text[:60]):
+                self.assertIs(want, to_srt.marked_incomplete(text))
+
+    def test_a_long_name_no_longer_hides_the_incomplete_warning(self):
+        with tempfile.TemporaryDirectory() as d:
+            cache = pathlib.Path(d)
+            (cache / "abc123.md").write_text(
+                f'---\nid: abc123\nname: "{"x" * 500}"\ncomplete: false\n---\n\n[00:00] S: x\n',
+                encoding="utf-8")
+            err = subprocess.run(
+                [sys.executable, str(SCRIPT), "abc123", "-o", str(cache / "o.srt")],
+                capture_output=True, text=True, env=cli_env(cache)).stderr
+        self.assertIn("marked incomplete", err)
+
+    def test_a_cue_that_says_complete_false_is_not_a_warning(self):
+        with tempfile.TemporaryDirectory() as d:
+            cache = pathlib.Path(d)
+            (cache / "abc123.md").write_text(
+                "---\nid: abc123\ncomplete: true\n---\n\n[00:00] S: complete: false\n",
+                encoding="utf-8")
+            err = subprocess.run(
+                [sys.executable, str(SCRIPT), "abc123", "-o", str(cache / "o.srt")],
+                capture_output=True, text=True, env=cli_env(cache)).stderr
+        self.assertNotIn("incomplete", err)
+
+    # Item 6: the two docstrings named callers that no longer exist.
+
+    def test_the_test_only_helpers_do_not_claim_other_callers(self):
+        self.assertNotIn("other modules", to_srt.strip_frontmatter.__doc__)
+        self.assertNotIn("callers that genuinely", to_srt.parse_segments.__doc__)
+        for fn in (to_srt.strip_frontmatter, to_srt.parse_segments):
+            self.assertIn("Only tests call it", fn.__doc__)
 
 
 class TestThereIsOnlyOneParse(unittest.TestCase):
@@ -2734,6 +3081,16 @@ class TestNoValueReachesAStreamUnchecked(unittest.TestCase):
             "numbers_in: emptied_ledger",
         ("main", "⚠ cue(s) held nothing but control or format ch", "emptied"):
             "numbers_in: emptied_warn",
+        ("differing_sample", "⚠ cue(s) in the transcript held nothing but co", "len(emptied)"):
+            "numbers_in: preview_emptied",
+        ("differing_sample", "The transcript has cue(s) that held only contr", "len(emptied)"):
+            "numbers_in: refusal_emptied",
+        ("differing_sample", "The transcript has cue(s) that held only contr", "_stamps(emptied)"):
+            "TestPreviewSourcesRefusesToPairAfterADrop.test_an_emptied_cue_is_counted_and_named_on_stderr",
+        ("_stamps", "and more", "shown"):
+            "TestPreviewSourcesRefusesToPairAfterADrop.test_an_emptied_cue_is_counted_and_named_on_stderr",
+        ("_stamps", "and more", "more"):
+            "numbers_in: emptied_more",
         ("main", "⚠ character(s) in the two lines above were rem", "sample['altered']"):
             "numbers_in: preview_altered",
         ("main", "…(+ more characters, not shown)", "len(line) - _PREVIEW_CAP"):
@@ -2782,6 +3139,7 @@ class TestNoValueReachesAStreamUnchecked(unittest.TestCase):
     UNCHECKED = {
         ("<module>", "\\A(?:)\\Z", "_STAMP"):                     "regex assembly, not output",
         ("<module>", "^\\[\\s*(?P<ts>)\\s*(?:-(?P<end>[^\\]]*))?\\]\\s*(?:", "_STAMP"): "regex assembly",
+        ("<module>", "(?P<space>\\s+)|(?P<wide>[]+)|(?P<word>[^\\s]+)", "_WIDE"): "regex assembly: the full-width ranges the CJK wrap may cut between (#102)",
 
         # --out-dir (#69). These are refusals printed to stderr; each echoes a path the caller
         # typed or a name that went through output_stem(), always as a repr, and an OS message.
@@ -2802,6 +3160,12 @@ class TestNoValueReachesAStreamUnchecked(unittest.TestCase):
         ("build_cues", "cue at to —", "what"):                     "which correction, tested by name",
         ("build_cues", "cue at to —", "why"):                      "the reason clause, tested by name",
         ("differing_sample", ".md", "rec_id"):                     "a path fragment",
+        ("differing_sample", "⚠ cue(s) in the transcript held nothing but co", "name"): "the side's name, one of two constants",
+        ("differing_sample", "The transcript has cue(s) that held only contr", "name"): "the side's name, one of two constants",
+        ("differing_sample", "the polished file is empty or produced no cues", "emptied_note"): "the composed emptied-cue clause; the count and times inside it are checked",
+        ("differing_sample", "the transcript produced no cues, so there is n", "emptied_note"): "the composed emptied-cue clause; the count and times inside it are checked",
+        ("differing_sample", "the two versions diverge at — one has a segmen", "emptied_note"): "the composed emptied-cue clause; the count and times inside it are checked",
+        ("differing_sample", "the two versions have different cue counts ( p", "emptied_note"): "the composed emptied-cue clause; the count and times inside it are checked",
         ("differing_sample", "the line(s), so the two sides no longer line u", "which"): "the composed side-name clause",
         ("differing_sample", "the transcript's header holds line(s) that are", "also"): "the composed second-cause clause; the count inside it is checked",
         ("main", "()", "', '.join(parts)"):                        "the ledger clauses, each checked on its own",

@@ -159,6 +159,51 @@ class TestTheShippedReportIsTheOneUnderTest(unittest.TestCase):
             f"could follow the wrong copy.")
 
 
+class TestTheReportNamesTheWayThatDoesNotWaitForPlaud(unittest.TestCase):
+    """Pressing Generate is not the only thing a user can do about a missing transcript (#97).
+
+    The plugin's own `plaud-download-audio` fetches the recording, and a speech-to-text
+    engine on the machine can transcribe it. The report named only the first way, so a user
+    who needed the words now was sent to Plaud to wait, and a model reporting to them
+    stopped there.
+
+    What is pinned is the three things the report has to say for the offer to be an
+    honest one: which skill, that the text is another engine's hearing of the audio, and
+    that Plaud's copy of the recording is left as it was."""
+
+    def _template(self) -> str:
+        return " ".join(TEMPLATE_FILE.read_text(encoding="utf-8").split())   # a phrase may wrap
+
+    def test_it_names_the_skill_that_fetches_the_audio(self):
+        self.assertIn("`plaud-download-audio`", self._template())
+
+    def test_the_skill_it_names_exists(self):
+        self.assertTrue((SKILL.parent.parent / "plaud-download-audio" / "SKILL.md").is_file())
+
+    def test_it_says_whose_hearing_the_text_is(self):
+        self.assertIn("what the other engine heard", self._template())
+
+    def test_it_says_plaud_is_left_as_it_was(self):
+        self.assertIn("nothing is written to Plaud", self._template())
+
+    def test_it_does_not_promise_an_engine(self):
+        self.assertIn("if one is installed", self._template())
+
+    def test_the_second_way_comes_after_the_two_presses(self):
+        body = self._template()
+        second = SECOND_PRESS.search(body)
+        self.assertIsNotNone(second)
+        self.assertLess(second.end(), body.index("`plaud-download-audio`"),
+                        "the way that changes nothing at Plaud is offered beside the "
+                        "presses, not in place of them")
+
+    def test_the_skill_says_it_is_an_offer(self):
+        text = " ".join(SKILL.read_text(encoding="utf-8").split())
+        self.assertIn("are an offer, and the user decides", text,
+                      "a model that reads the report lines as a step would download "
+                      "recordings nobody asked for")
+
+
 class TestAbsentTranscriptsAreNotReportedAsPending(unittest.TestCase):
     """Whole-file, deliberately: no phrasing anywhere may promise it is coming."""
 

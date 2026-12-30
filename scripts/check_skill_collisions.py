@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Report skill names this plugin shares with other installed plugins (#76).
+"""Report skill names this plugin shares with other installed plugins (#76, #80).
 
 Skills from every enabled plugin land in one `/` menu. When two plugins ship a skill
 with the same name, the user's command is ambiguous and which one answers is not
@@ -16,7 +16,24 @@ What it compares, and what it deliberately does not:
   (`installed_plugins.json`, each entry's `installPath`), minus any plugin whose
   `enabledPlugins` entry in the user's settings.json is false. The cache directory is
   NOT the source of truth: it keeps every version ever downloaded and plugins that were
-  fetched once and never installed.
+  fetched once and never installed. Each plugin's `skills/*/SKILL.md` AND its
+  `commands/*.md` (the file name is the command) are read, because both land in the
+  same `/` menu (#80).
+* The user's own skills in ~/.claude/skills, found next to the plugins directory when
+  `--plugins-dir` sits in a standard `<home>/.claude/plugins/<dir>` layout (the
+  default). Outside that layout there is no way to tell where they are, so they are
+  named on the "not covered" line instead.
+* A project's `.claude/skills` and `.claude/commands/*.md`, for each directory given
+  with `--project`. Which projects someone opens Claude Code in is not something this
+  script can know, so the projects not named are on the "not covered" line. A `--project`
+  that is not a directory is an error (exit 2); one with no `.claude/skills` or
+  `.claude/commands` gets a note on stderr and has nothing to compare.
+* A user-level or project skill counts under its folder name as well as its declared
+  name, because either one invokes it. In a plugin the declared name replaces the
+  folder name, so only that one is compared.
+* A user-level or project skill that resolves into our own `skills/` (a symlink to it)
+  is our skill, not a second one, and is skipped. One reached by two paths (a
+  `--project` that is the home directory, or is given twice) is listed once.
 * If the default install record does not exist (an unusual layout, or `--plugins-dir`
   pointed somewhere else) it falls back to the newest cached version of every plugin
   and says so on stderr: "cache only". That answer is a guess, not a statement about
@@ -25,7 +42,8 @@ What it compares, and what it deliberately does not:
   directory is used.
 * An install record or settings file that EXISTS but cannot be understood is an error
   (exit 2), never a quiet fallback and never a clean result. A record named explicitly
-  with --installed-file that cannot be read is the same.
+  with --installed-file that cannot be read is the same, and so is a user-level or
+  project directory that is there but cannot be listed.
 * Our own installed copy is skipped, by the name in `.claude-plugin/plugin.json`.
 * Also reports two of OUR skills declaring the same name.
 * The clean line says how many installed plugins were actually compared, so a scan
@@ -37,9 +55,14 @@ Known limits (each makes the result over-report or under-cover, never silently c
 * Only the user's settings.json is read for enabled state; a project's
   .claude/settings.json or settings.local.json is not merged, and a plugin with no
   `enabledPlugins` entry counts as enabled.
-* NOT scanned: `commands/` of other plugins, skill paths a plugin redirects with a
-  custom manifest, and skills under ~/.claude/skills or any project's .claude/skills.
-  A clash with one of those would not be reported (#80).
+* NOT scanned: skill or command paths a plugin redirects with a custom manifest,
+  subdirectories of any commands/ directory, the user's ~/.claude/commands, skills an
+  organization deploys through managed settings, skills synced from claude.ai, the
+  `.claude/skills` in the parent directories and subdirectories of a project named with
+  --project, and the `.claude/skills` and `.claude/commands` of any project not named. A
+  clash with one of those would not be reported, so both the clean and the collision
+  output END with a "not covered: ..." line naming the scopes this run did not look
+  at (#80).
 * Our own plugin is skipped by NAME only, whatever marketplace it came from, so a
   same-named plugin from another marketplace is not compared.
 * A run that compared 0 plugins (every recorded install path gone, or all switched off)
@@ -56,15 +79,18 @@ Exit status: 0 clean (or nothing installed to compare against), 1 collision foun
 Usage:
     check_skill_collisions.py [--repo PATH] [--plugins-dir PATH]
                               [--installed-file PATH] [--settings PATH]
+                              [--project DIR ...]
 """
 
 from __future__ import annotations
 
 import argparse
+import itertools
 import json
 import os
 import pathlib
 import re
+import stat
 import sys
 import unicodedata
 
@@ -115,12 +141,33 @@ def frontmatter_name(skill_md: pathlib.Path) -> str | None:
     return parse_name_value(match.group(1)) if match else None
 
 
-def skills_in(skills_dir: pathlib.Path) -> dict[str, list[str]]:
-    """{declared name: [directory names]} for every skill under `skills_dir`."""
+def raise_if_unreadable(directory: pathlib.Path, exc: OSError) -> None:
+    """InputError unless `exc` only says that `directory` is not there."""
+    if not isinstance(exc, (FileNotFoundError, NotADirectoryError)):
+        raise InputError(f"{printable(str(directory))} could not be read: {exc.strerror or exc}")
+
+
+def is_directory(path: pathlib.Path) -> bool:
+    """Path.is_dir, except that a path that cannot be looked up is an InputError. From
+    Python 3.14 Path.is_dir answers False there, which would read as "not there"."""
+    try:
+        return stat.S_ISDIR(path.stat().st_mode)
+    except OSError as exc:
+        raise_if_unreadable(path, exc)
+        return False
+
+
+def skills_in(skills_dir: pathlib.Path, *, must_read: bool = False) -> dict[str, list[str]]:
+    """{declared name: [directory names]} for every skill under `skills_dir`.
+
+    One plugin's unreadable directory must not end the whole check, so it counts as empty.
+    With `must_read`, a directory that is there but cannot be listed is an InputError."""
     found: dict[str, list[str]] = {}
     try:
         children = sorted(p for p in skills_dir.iterdir() if p.is_dir() and not p.name.startswith("."))
-    except OSError:
+    except OSError as exc:
+        if must_read:
+            raise_if_unreadable(skills_dir, exc)
         return found
     for d in children:
         skill_md = d / "SKILL.md"
@@ -128,6 +175,19 @@ def skills_in(skills_dir: pathlib.Path) -> dict[str, list[str]]:
             continue
         found.setdefault(frontmatter_name(skill_md) or d.name, []).append(d.name)
     return found
+
+
+def commands_in(commands_dir: pathlib.Path, *, must_read: bool = False) -> list[str]:
+    """Command names a plugin's `commands/` directory adds to the `/` menu: the stem of
+    each top-level `*.md` file. Subdirectories are not read (see the not-covered line).
+    `must_read` is as in skills_in."""
+    try:
+        return sorted(p.stem for p in commands_dir.iterdir()
+                      if p.suffix == ".md" and p.is_file() and not p.name.startswith("."))
+    except OSError as exc:
+        if must_read:
+            raise_if_unreadable(commands_dir, exc)
+        return []
 
 
 def newest_version(plugin_dir: pathlib.Path) -> pathlib.Path | None:
@@ -166,6 +226,18 @@ def default_claude_paths(plugins_dir: pathlib.Path):
     if plugins_dir.parent.name == "plugins":
         return plugins_dir.parent / "installed_plugins.json", plugins_dir.parent.parent / "settings.json"
     return None, None
+
+
+def default_user_skills_dir(plugins_dir: pathlib.Path) -> pathlib.Path | None:
+    """~/.claude/skills when `plugins_dir` is `<home>/.claude/plugins/<dir>`, else None.
+
+    Derived from the same layout as default_claude_paths, never from $HOME directly, so a
+    run pointed at a test or unusual directory does not read the real home by accident.
+    The grandparent must be named `.claude` too: `<x>/plugins/<dir>` alone says where an
+    install record might be, but `<x>/skills` is only the user's skills inside ~/.claude."""
+    if plugins_dir.parent.name == "plugins" and plugins_dir.parent.parent.name == ".claude":
+        return plugins_dir.parent.parent / "skills"
+    return None
 
 
 ABSENT = object()   # a default file that is not there; distinct from a file whose JSON is `null`
@@ -233,7 +305,9 @@ def installed_skills(plugins: dict, disabled: set[str], skip_plugin: str, stats:
             read_any = True
             label = printable(f"{key} {entry.get('version', '?')}")
             for name in skills_in(install_path / "skills"):
-                yield name, label
+                yield name, f"shipped by {label}"
+            for name in commands_in(install_path / "commands"):
+                yield name, f"a command of {label}"
         if read_any:
             stats["compared"] += 1
         else:
@@ -260,7 +334,40 @@ def cached_skills(plugins_dir: pathlib.Path, disabled: set[str], skip_plugin: st
             stats["compared"] += 1
             label = printable(f"{marketplace.name}/{plugin.name} {version.name}")
             for name in skills_in(version / "skills"):
-                yield name, label
+                yield name, f"shipped by {label}"
+            for name in commands_in(version / "commands"):
+                yield name, f"a command of {label}"
+
+
+def _inside(path: pathlib.Path, root: pathlib.Path) -> bool:
+    try:
+        return path.resolve().is_relative_to(root.resolve())
+    except OSError:
+        return False
+
+
+def local_skills(skills_dir: pathlib.Path, kind: str, ours_dir: pathlib.Path):
+    """Yield (name, where, real path) for every skill under a user-level or project skills
+    directory, once for its declared name and once for its folder name if that differs:
+    outside a plugin either one invokes the skill.
+
+    A skill there that resolves into OUR `skills/` (a symlink a maintainer made to try
+    the skill without installing the plugin) is our own skill, not a second one with the
+    same name, so it is skipped rather than reported as colliding with itself."""
+    for name, dirs in skills_in(skills_dir, must_read=True).items():
+        for d in dirs:
+            path = skills_dir / d
+            if _inside(path, ours_dir):
+                continue
+            for command in sorted({name, d}):
+                yield command, printable(f"a {kind} skill ({path})"), path.resolve()
+
+
+def local_commands(commands_dir: pathlib.Path, kind: str):
+    """Yield (name, where, real path) for every top-level `*.md` command in a `.claude/commands`."""
+    for name in commands_in(commands_dir, must_read=True):
+        path = commands_dir / f"{name}.md"
+        yield name, printable(f"a {kind} command ({path})"), path.resolve()
 
 
 def run(args) -> int:
@@ -305,11 +412,45 @@ def run(args) -> int:
         found = iter(())
         basis = "installed"
 
+    not_covered = ["skill or command paths a plugin sets in its manifest",
+                   "subdirectories of a commands/ directory", "~/.claude/commands",
+                   "skills deployed through managed settings or synced from claude.ai"]
+    # The third field says when two entries are one thing: the same label for a plugin's,
+    # the same real path for a local one, which --project can reach a second time.
+    found = ((name, where, where) for name, where in found)
+    ours_dir = args.repo / "skills"
+    user_skills = default_user_skills_dir(args.plugins_dir)
+    if user_skills is not None:
+        found = itertools.chain(found, local_skills(user_skills, "user-level", ours_dir))
+    else:
+        not_covered.append("~/.claude/skills (--plugins-dir is not in a ~/.claude/plugins layout)")
+    # A --project that is not a directory is a mistyped input named on the command line,
+    # so it is an error like an unreadable --installed-file, not a quiet "nothing there".
+    # A project that simply has no .claude/skills or .claude/commands is ordinary: it was
+    # looked at and holds nothing, which a note says so a wrong DIR is still noticed.
+    for project in args.project:
+        if not project.is_dir():
+            raise InputError(f"--project {project} is not a directory")
+        for sub, read in (("skills", lambda d: local_skills(d, "project", ours_dir)),
+                          ("commands", lambda d: local_commands(d, "project"))):
+            d = project / ".claude" / sub
+            if is_directory(d):
+                found = itertools.chain(found, read(d))
+            else:
+                print(f"note: {printable(str(project))} has no .claude/{sub}; nothing to compare there",
+                      file=sys.stderr)
+    if args.project:
+        not_covered.append("the .claude/skills in the parent directories and subdirectories "
+                           "of a project named with --project")
+        not_covered.append("the .claude/skills and .claude/commands of projects not named with --project")
+    else:
+        not_covered.append("project .claude/skills and .claude/commands (name a project with --project)")
+
     seen = set()
-    for name, where in found:
-        if name in ours and (name, where) not in seen:
-            seen.add((name, where))
-            collisions.append(f"`{name}` is also shipped by {where}")
+    for name, where, source in found:
+        if name in ours and (name, source) not in seen:
+            seen.add((name, source))
+            collisions.append(f"`{name}` is also {where}")
 
     for key in stats["missing"]:
         print(f"note: {key} is recorded as installed but its installPath is missing; not compared",
@@ -319,9 +460,11 @@ def run(args) -> int:
         print(f"{len(collisions)} name collision(s):")
         for line in collisions:
             print(f"  - {line}")
+        print(f"not covered: {'; '.join(not_covered)}")
         return 1
     print(f"no collisions among {len(ours)} skill name(s); compared against "
           f"{stats['compared']} {basis} plugin(s)")
+    print(f"not covered: {'; '.join(not_covered)}")
     return 0
 
 
@@ -337,6 +480,8 @@ def main(argv=None) -> int:
                     help="installed_plugins.json (default: next to a standard ~/.claude/plugins/cache)")
     ap.add_argument("--settings", type=pathlib.Path, default=None,
                     help="settings.json whose enabledPlugins can switch a plugin off")
+    ap.add_argument("--project", type=pathlib.Path, action="append", default=[], metavar="DIR",
+                    help="also compare DIR/.claude/skills and DIR/.claude/commands (repeatable)")
     args = ap.parse_args(argv)
     try:
         return run(args)

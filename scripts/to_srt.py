@@ -216,6 +216,14 @@ _STAMP_ONLY = re.compile(rf"\A(?:{_STAMP})\Z")
 # identical on 3020 shapes including 3000 random ones.
 CUE_SHAPED = re.compile(r"^[﻿\s]*(?:[\[(][﻿\s]*)?\d+\s*:\s*\d+")
 
+# A `key:` whose value opens with a bracketed time: `Alice: [00:00] opening`.
+# It passes the `key: value` test, and `SEGMENT` (which needs `[` first) does not
+# read it either, so a header that swallowed speaker-labelled dialogue looked
+# exactly like the five lines `cache.py` writes and nothing was said (#56). The
+# bracket is required: `cache.py` quotes `name`, and no field it writes opens
+# with `[` or `(`, while a bare `12:30` value is ordinary metadata.
+_KEY_THEN_STAMP = re.compile(r"[A-Za-z_][\w-]*\s*:[﻿\s]*[\[(][﻿\s]*\d+\s*:\s*\d+")
+
 
 # Which characters may not reach an output stream.
 #
@@ -276,7 +284,39 @@ _STRIP_CATEGORIES = frozenset({"Cc", "Cf", "Cs", "Co", "Zl", "Zp"})
 # changes. The two halves agree by one deferring to the other.
 _STRIP_KEEP = frozenset(
     "\u200c\u200d"      # ZWNJ / ZWJ — orthographic; also emoji sequences
-    "\u200e\u200f")     # LRM / RLM — the standard, non-overriding marks
+    "\u200e\u200f"      # LRM / RLM — the standard, non-overriding marks
+    "\u180e")           # MONGOLIAN VOWEL SEPARATOR — sits INSIDE a word and
+                        # picks the final vowel's form, like ZWNJ. It was a
+                        # space (Zs) until Unicode 6.3 made it Cf; it is not a
+                        # word boundary, so it is kept, not spaced (#56)
+
+# ZERO WIDTH SPACE is a word boundary that is not `str.isspace()`, so the rule
+# below took it as a format character and deleted it: `we<ZWSP>agreed` became
+# `weagreed`, the tab's defect again (#56). Turning it into a space instead
+# would be wrong the other way: in Thai, Khmer, CJK and long URLs it marks
+# where a line MAY break, and the reader expects no visible gap there, so
+# `ภาษา<ZWSP>ไทย` must not become `ภาษา ไทย`.
+#
+# So between two non-space characters it is kept, untouched and not counted,
+# exactly as it arrived. Where it cannot be a boundary between two things it
+# carries nothing, and it goes and is counted: at either end of the text, and
+# next to whitespace (which `collapse_runs` already turns into one space). A
+# cue that is only ZWSP is all edge, so it still empties and is reported.
+_ZWSP = "\u200b"
+_ZWSP_RUN = re.compile("\u200b+")
+
+
+def _drop_idle_zwsp(text: str) -> str:
+    """Remove each run of ZWSP that touches an end of `text` or whitespace.
+
+    One pass over the runs, so it is linear in `text` however long a run is.
+    """
+    def keep_or_drop(m: re.Match) -> str:
+        a, b = m.start(), m.end()
+        if a == 0 or b == len(text) or text[a - 1].isspace() or text[b].isspace():
+            return ""
+        return m.group(0)
+    return _ZWSP_RUN.sub(keep_or_drop, text)
 
 
 def sanitise(text: str) -> tuple[str, int]:
@@ -301,14 +341,21 @@ def sanitise(text: str) -> tuple[str, int]:
     # `Zl` and `Zp` are in the category set and an exemption LIST only exempts
     # what somebody remembered.
     #
-    # So it is a rule, not a list: anything `str.isspace()` calls whitespace
-    # belongs to `collapse_runs`, which normalises it to one space and counts
-    # what it changed. Nothing is lost and nothing is fused — the two
-    # functions divide the alphabet between them instead of racing for it.
+    # So whitespace is a rule, not a list: anything `str.isspace()` calls
+    # whitespace belongs to `collapse_runs`, which normalises it to one space
+    # and counts what it changed. Nothing is lost and nothing is fused — the
+    # two functions divide the alphabet between them instead of racing for it.
+    # What stays a list is the short set of format characters that carry text
+    # meaning (`_STRIP_KEEP`), and the one, ZWSP, whose meaning depends on its
+    # neighbours, which is decided after the rest are gone so that `a<BEL><ZWSP> b`
+    # sees the space it really sits beside.
     kept = [c for c in text
-            if c.isspace() or c in _STRIP_KEEP
+            if c.isspace() or c in _STRIP_KEEP or c == _ZWSP
             or unicodedata.category(c) not in _STRIP_CATEGORIES]
-    return "".join(kept), len(text) - len(kept)
+    out = "".join(kept)
+    if _ZWSP in out:
+        out = _drop_idle_zwsp(out)
+    return out, len(text) - len(out)
 
 
 def collapse_runs(text: str) -> tuple[str, int]:
@@ -381,9 +428,12 @@ def header_oddities(lines: list[str]) -> list[str]:
     where the parser is, which is the construct round 8 removed from `main`
     for this reason and which survived here until round 16.
     """
+    # A `key:` line counts as one only when its value does not open with a
+    # bracketed time; `Alice: [00:00] opening` is dialogue in a key's clothes.
     return [l for l in lines
             if l.strip() and l.strip() != "---"
-            and not re.match(r"^[A-Za-z_][\w-]*\s*:", l)]
+            and (not re.match(r"^[A-Za-z_][\w-]*\s*:", l)
+                 or _KEY_THEN_STAMP.match(l))]
 
 
 def shape_of(line: str) -> str:
@@ -500,11 +550,36 @@ def _frontmatter_span(lines: list[str]) -> int:
     return 0
 
 
-def strip_frontmatter(text: str) -> str:
-    """Kept for callers that only want the body. Prefer `parse_transcript`.
+_MARKED_INCOMPLETE = re.compile(r"^complete\s*:\s*false\s*$")
 
-    This exists because other modules and tests call it. It cannot report what
-    it consumed, which is precisely why the count must not be built on it — for
+
+def marked_incomplete(text: str) -> bool:
+    """Whether the frontmatter has the field `complete: false`.
+
+    Only the frontmatter block is read, and only a whole line counts. It used
+    to be a substring of the first 400 characters, which fired on a cue that
+    SAID "complete: false" or on a metadata value containing it, and missed the
+    real field when a long recording name pushed it past character 400 (#56).
+
+    A file that opens with `---` and never closes it has no block, but the old
+    check still warned on it, and a file cut off part-way is exactly the one
+    this warning exists for. So there the whole rest of the file is read, still
+    for the whole line only; a cue line (`[00:00] S: complete: false`) is never
+    that line, so the false positive above does not come back.
+    """
+    lines = [l.rstrip("\r") for l in text.split("\n")]
+    if not lines or lines[0].strip() != DELIM:
+        return False
+    span = _frontmatter_span(lines) or len(lines)
+    return any(_MARKED_INCOMPLETE.match(l) for l in lines[1:span])
+
+
+def strip_frontmatter(text: str) -> str:
+    """The body without the frontmatter. Prefer `parse_transcript`.
+
+    Only tests call it: `main` and `_cue_lines` go through `parse_transcript`,
+    and no other module, skill or script uses it. It cannot report what it
+    consumed, which is precisely why the count must not be built on it — for
     four rounds it was, and for four rounds the count went blind wherever this
     function did.
     """
@@ -610,7 +685,8 @@ def parse_transcript(text: str, *, expect_frontmatter: bool = False
 
 
 def parse_segments(body: str) -> list[dict]:
-    """The cues only, for callers that genuinely do not need the skips.
+    """The cues only, without the skips. Only tests call it; `main` and
+    `_cue_lines` call `parse_transcript`, which returns the skips with the cues.
 
     A thin delegate on purpose. Writing the loop twice would recreate the exact
     hazard `parse_transcript` exists to remove: two derivations of one quantity
@@ -754,6 +830,19 @@ LINE_LIMITS = {"latin": 42, "cjk": 20}
 _CJK = re.compile(r"[\u3040-\u30ff\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff]")
 _THAI = re.compile(r"[\u0e00-\u0e7f]")
 
+# What the width-break in `wrap_cue_text` may cut between: the full-width
+# characters of the CJK blocks — ideographs, kana, bopomofo, Hangul, and the
+# full-width punctuation written with them. U+3000 is left out on purpose: it
+# is whitespace, and a slice made only of it would be a blank line.
+_WIDE = (r"\u1100-\u115f\u2e80-\u2fff\u3001-\u303f\u3040-\u33ff\u3400-\u4dbf"
+         r"\u4e00-\u9fff\ua960-\ua97f\uac00-\ud7a3\uf900-\ufaff\ufe30-\ufe6f"
+         r"\uff01-\uff60\uffe0-\uffe6\U00020000-\U0003fffd")
+# A cue cut into whitespace runs, runs of full-width characters, and runs of
+# everything else (Latin letters, digits and the punctuation written with
+# them). Only the last kind is a unit that must not be cut.
+_WRAP_UNITS = re.compile(
+    rf"(?P<space>\s+)|(?P<wide>[{_WIDE}]+)|(?P<word>[^\s{_WIDE}]+)")
+
 
 def detect_script(text: str) -> str:
     """Which convention this line should follow: "latin", "cjk", or "thai".
@@ -794,24 +883,59 @@ def wrap_cue_text(text: str, limits: dict | None = None) -> str:
 
     if script == "cjk":
         # No word spaces to break on, so break by width. Any position is a
-        # legal break in a script that does not separate words — except one:
-        # a slice that is ALL whitespace becomes a blank line, and a blank
-        # line is SRT's cue terminator, so everything after it is dropped by
-        # the player. Round 20 removed the runs that made this easy to hit at
-        # the default width; a single space landing alone still does it at a
-        # configured one, which the guard did not cover because it only ever
-        # passed the default.
+        # legal break BETWEEN FULL-WIDTH CHARACTERS, in a script that does not
+        # separate words. It is not one inside a run of Latin letters or
+        # digits, and a Chinese line with an English term in it is still a
+        # "cjk" line: cutting every `limit` characters put the break inside
+        # the term, `operational` shown as `o` and `perational` (#102). So a
+        # run of anything that is neither full-width nor whitespace moves to
+        # the following line whole when it does not fit. One that is longer
+        # than a line by itself is left whole on its own line, as the Latin
+        # branch below leaves a long word: a long line is the smaller harm.
         #
-        # The whitespace is MERGED into the previous line rather than dropped,
-        # so the wrap stays lossless — `wrapped.replace("\n", "")` is still
-        # the input, which is the property its test asserts.
+        # One more position is not a legal break: a slice that is ALL
+        # whitespace becomes a blank line, and a blank line is SRT's cue
+        # terminator, so everything after it is dropped by the player. Round
+        # 20 removed the runs that made this easy to hit at the default width;
+        # a single space landing alone still did it at a configured one, which
+        # the guard did not cover because it only ever passed the default.
+        #
+        # Whitespace STAYS ON THE LINE BEFORE IT rather than being dropped or
+        # starting a line, so the wrap stays lossless —
+        # `wrapped.replace("\n", "")` is still the input, which is the
+        # property its test asserts — and a line is never whitespace alone.
         pieces: list[str] = []
-        for i in range(0, len(text), limit):
-            chunk = text[i:i + limit]
-            if pieces and not chunk.strip():
-                pieces[-1] += chunk
+        current = ""
+        for m in _WRAP_UNITS.finditer(text):
+            unit = m.group(0)
+            if m.lastgroup == "space":
+                current += unit
+            elif m.lastgroup == "word":
+                if current.strip() and len(current) + len(unit) > limit:
+                    pieces.append(current)
+                    current = unit
+                else:
+                    current += unit
             else:
-                pieces.append(chunk)
+                # Full-width characters: top the open line up, then slice the
+                # rest by width. The last slice stays open, because what
+                # follows it may still belong on its line.
+                if current:
+                    room = max(limit - len(current), 0 if current.strip() else 1)
+                    current += unit[:room]
+                    unit = unit[room:]
+                    if not unit:
+                        continue
+                    pieces.append(current)
+                    current = ""
+                for i in range(0, len(unit), limit):
+                    chunk = unit[i:i + limit]
+                    if i + limit < len(unit):
+                        pieces.append(chunk)
+                    else:
+                        current = chunk
+        if current:
+            pieces.append(current)
         return "\n".join(pieces)
 
     # `text.split()` here — splitting on ANY whitespace and discarding it —
@@ -891,12 +1015,21 @@ def polish_is_stale(rec_id: str) -> bool:
     return isinstance(marked, list) and "polish" in marked
 
 
+def _stamps(starts: list[float]) -> str:
+    """Up to `_SAMPLE` timestamps, then how many more."""
+    shown = ", ".join(format_timestamp(t) for t in starts[:_SAMPLE])
+    more = len(starts) - _SAMPLE
+    return f"{shown} and {more} more" if more > 0 else shown
+
+
 def _cue_lines(path: pathlib.Path
-               ) -> tuple[list[tuple[float, str, int]], int, int]:
-    """A file's cues, how many lines it lost, and how odd its header is.
+               ) -> tuple[list[tuple[float, str, int]], int, int, list[float]]:
+    """A file's cues, how many lines it lost, how odd its header is, and
+    where cleaning emptied a cue.
 
     Returns `([(start, text, characters altered in that cue)], dropped lines,
-    header lines that are not `key: value`)`. The signature said two values
+    header lines that are not `key: value`, [start of each cue whose text
+    held only control or format characters])`. The signature said two values
     and the first line said "how many lines it lost" while both counts were
     already separate and a third element rode inside each cue — the same
     defect `parse_transcript`'s docstring had, in the function that consumes
@@ -915,7 +1048,7 @@ def _cue_lines(path: pathlib.Path
     `main`'s counter exists, so nothing said so.
     """
     if not path.is_file() or path.stat().st_size == 0:
-        return [], 0, 0
+        return [], 0, 0, []
     # Same "the caller knows" rule as `main`: only the top-level transcript
     # carries frontmatter, so only it may have a block consumed.
     cues, dropped, front, _ = parse_transcript(
@@ -944,9 +1077,29 @@ def _cue_lines(path: pathlib.Path
     # returns long before it. README says "anything removed is counted, on
     # stderr and in the ledger", and on this path nothing was counted on
     # either.
+    #
+    # Each row is read from ONE built cue. The start used to come from `cues`
+    # and the text from `built`, zipped by position, but `build_cues` leaves
+    # out a cue whose text sanitises to nothing, so `built` can be the shorter
+    # list: from that cue on, every text carried the start of the cue before
+    # it, and the caller's "the starts agree" check compared the wrong starts
+    # (#58). No line is dropped in that case, so the drop count could not see
+    # it either.
+    #
+    # The emptied cues come back by START. They are lines the file has, so
+    # the caller needs them for two things the built list cannot answer:
+    # whether a timestamp is used more than once (a group of two where one
+    # was emptied is still a group of two, and pairing its survivor by
+    # position compares two different sentences), and what to say when the
+    # two sides no longer line up (a cue that is there but has no words is not
+    # "a segment the other does not have"). `build_cues` keeps no record of
+    # which cue it left out, so the starts are the parsed ones minus the
+    # built ones, counted with repeats.
     built = build_cues(cues)
-    return ([(c["start"], b["text"], b["stripped"]) for c, b in zip(cues, built)],
-            len(dropped), len(header_ate))
+    emptied = sorted((Counter(c["start"] for c in cues)
+                      - Counter(b["start"] for b in built)).elements())
+    return ([(b["start"], b["text"], b["stripped"]) for b in built],
+            len(dropped), len(header_ate), emptied)
 
 
 def differing_sample(rec_id: str) -> dict | None:
@@ -978,18 +1131,42 @@ def differing_sample(rec_id: str) -> dict | None:
         print(f"⚠ no source comparison to show: {why}", file=sys.stderr)
         return None
 
-    polished, polish_drops, polish_odd = _cue_lines(CACHE_DIR / "polish" / f"{rec_id}.md")
-    verbatim, verbatim_drops, verbatim_odd = _cue_lines(CACHE_DIR / f"{rec_id}.md")
+    polished, polish_drops, polish_odd, polish_emptied = _cue_lines(
+        CACHE_DIR / "polish" / f"{rec_id}.md")
+    verbatim, verbatim_drops, verbatim_odd, verbatim_emptied = _cue_lines(
+        CACHE_DIR / f"{rec_id}.md")
 
     if not (CACHE_DIR / "polish" / f"{rec_id}.md").is_file():
         return _refuse("this recording has no polished version, so there is "
                        "nothing to choose between.")
+    # Counted on stderr, as `main` counts them. `build_cues` leaves an emptied
+    # cue out, and this path called it without `stats`, so a cue that was in
+    # the file and is not in the comparison was removed with nothing said
+    # (#58). Printed before any outcome, so it is there whether a pair comes
+    # back or a refusal does.
+    for name, emptied in (("polished", polish_emptied),
+                          ("verbatim", verbatim_emptied)):
+        if emptied:
+            print(f"⚠ {len(emptied)} cue(s) in the {name} transcript held "
+                  f"nothing but control or format characters and were left "
+                  f"out of the comparison.", file=sys.stderr)
+    # Said again inside a refusal that the sides do not line up, because an
+    # emptied cue on one side can be the reason for it and the refusal on its
+    # own does not say so. It is not always the reason: the same cue emptied on
+    # both sides cancels out, and the times are there so that can be checked.
+    emptied_note = "".join(
+        f" The {name} transcript has {len(emptied)} cue(s) that held only "
+        f"control or format characters ({_stamps(emptied)}); those lines are "
+        f"in the file but have no text once cleaned, so they are left out."
+        for name, emptied in (("polished", polish_emptied),
+                              ("verbatim", verbatim_emptied)) if emptied)
     if not polished:
-        return _refuse("the polished file is empty or produced no cues, so there "
-                       "is nothing to compare. Run to_srt on it to see why.")
+        return _refuse(f"the polished file is empty or produced no cues, so "
+                       f"there is nothing to compare. Run to_srt on it to see "
+                       f"why.{emptied_note}")
     if not verbatim:
-        return _refuse("the transcript produced no cues, so there is nothing to "
-                       "compare. Run to_srt on it to see why.")
+        return _refuse(f"the transcript produced no cues, so there is nothing "
+                       f"to compare. Run to_srt on it to see why.{emptied_note}")
     # ONE side, named. Only the transcript carries frontmatter — `cache.py`
     # writes polish as a bare body and `_cue_lines` passes
     # `expect_frontmatter` accordingly — so `polish_odd` is structurally
@@ -1044,12 +1221,20 @@ def differing_sample(rec_id: str) -> dict | None:
     # flow for all of it. The fabricated pair that refusal prevents has never
     # been observed on real data — only constructed — and no answer to a
     # question that should have been asked is its own kind of wrong.
-    ambiguous = {start for side in (polished, verbatim)
-                 for start, n in Counter(s for s, _, _ in side).items() if n > 1}
+    # The groups are counted over the cues the FILE has, emptied ones included
+    # (#58 verify, finding 1). Counting only the survivors turned a group of two
+    # with one emptied cue into a single start, which then paired by position
+    # against the other side's only cue at that time: two different sentences
+    # shown as one.
+    ambiguous = {start for side, emptied in ((polished, polish_emptied),
+                                             (verbatim, verbatim_emptied))
+                 for start, n in Counter([s for s, _, _ in side] + emptied).items()
+                 if n > 1}
     if len(polished) != len(verbatim):
         return _refuse(f"the two versions have different cue counts "
                        f"({len(polished)} polished, {len(verbatim)} verbatim), so "
-                       f"they cannot be lined up sentence by sentence.")
+                       f"they cannot be lined up sentence by sentence."
+                       f"{emptied_note}")
     hidden = 0
     for (p_start, tidy, p_alt), (v_start, raw, v_alt) in zip(polished, verbatim):
         # Divergence FIRST. This `continue` used to run before the start
@@ -1063,7 +1248,7 @@ def differing_sample(rec_id: str) -> dict | None:
             return _refuse(f"the two versions diverge at "
                            f"{format_timestamp(min(p_start, v_start))} — one has a "
                            f"segment the other does not, so no pair after that "
-                           f"point is the same moment.")
+                           f"point is the same moment.{emptied_note}")
         if p_start in ambiguous or v_start in ambiguous:
             # Same timestamp twice: cannot say which is which. Count the ones
             # that ACTUALLY differed — the refusal below used to fire on the
@@ -1540,7 +1725,7 @@ def main() -> None:
             # whole command down with it is a worse one.
             try:
                 with transcript.open(encoding="utf-8-sig", errors="replace") as fh:
-                    completeness_source = fh.read(400)
+                    completeness_source = fh.read()
             except OSError as exc:
                 # NOT "unaffected". This line appears only when the read
                 # failed, and the read exists to decide whether to print
@@ -1556,7 +1741,7 @@ def main() -> None:
                       f"that recording was only partly fetched, the warning "
                       f"that would have said so could not be checked.",
                       file=sys.stderr)
-    if "complete: false" in completeness_source[:400]:
+    if marked_incomplete(completeness_source):
         print(f"⚠ {path.name!r} is marked incomplete — these subtitles cover only the "
               f"part that was fetched. Fetch it again first "
               f"(fetch_one.py --id <id> does, and so does the plaud-to-srt skill).",

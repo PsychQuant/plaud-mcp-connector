@@ -332,6 +332,18 @@ another one. What each means:
   with no text line is a blank flash in some players and malformed in others),
   but it means the cue count is one lower than the cache's line count, so
   relay it whenever the two are being compared.
+- **`transcript held nothing but control or format characters and were left
+  out of the comparison`** — the same thing on the `--preview-sources` path,
+  named per side (polished or verbatim). The line is in the file but has no
+  words once cleaned, so it takes no part in the pairing. A refusal about
+  different cue counts, a divergence, or a side with no cues repeats it with
+  the cue times. **It may be why the two sides do not line up, and it may have
+  nothing to do with it**, so compare the times before naming a cause. A time
+  listed for both sides cancels out. With `diverge at`, name an emptied cue as
+  the cause only if it is listed at that time for one side and not the other.
+  Different cue counts come with no time, so say no more than that it may be
+  the cause. Where it is the cause, that version has no words at that moment
+  and the other does, so do not tell the user that no sentence is missing.
 - **`character(s) in the two lines above were removed or normalised before
   display`** — appears beside `--preview-sources`. The two lines you are about
   to quote are not byte-for-byte what the cache holds. The words are unchanged;
