@@ -98,8 +98,8 @@ MUTANTS = {
     "M19 ^[-keyed cap: drops every cue over 1 MB (round 6: recorder satisfied by the control)": lambda s: sub(s, RET,
         '    if line.startswith("[") and len(line) > 1_000_000:\n        return None\n' + RET),
     "M20 sanitise per-character walk goes quadratic (kept = kept + [c])": lambda s: sub(s,
-        "    kept = [c for c in text\n            if c.isspace() or c in _STRIP_KEEP\n            or unicodedata.category(c) not in _STRIP_CATEGORIES]\n",
-        "    kept = []\n    for c in text:\n        if c.isspace() or c in _STRIP_KEEP or unicodedata.category(c) not in _STRIP_CATEGORIES:\n            kept = kept + [c]\n"),
+        "    kept = [c for c in text\n            if c.isspace() or c in _STRIP_KEEP or c == _ZWSP\n            or unicodedata.category(c) not in _STRIP_CATEGORIES]\n",
+        "    kept = []\n    for c in text:\n        if c.isspace() or c in _STRIP_KEEP or c == _ZWSP or unicodedata.category(c) not in _STRIP_CATEGORIES:\n            kept = kept + [c]\n"),
     "M21 wrap_cue_text CJK width-break goes quadratic (pieces = pieces + [chunk])": lambda s: sub(s,
         "                pieces.append(chunk)\n", "                pieces = pieces + [chunk]\n"),
     "M22 parse_transcript dropped-line bookkeeping goes quadratic (skipped = skipped + [line])": lambda s: sub(s,
@@ -170,9 +170,11 @@ MUTANTS = {
     "M36 header_oddities goes quadratic (the third frontmatter walk)": lambda s: sub(s,
         '    return [l for l in lines\n'
         '            if l.strip() and l.strip() != "---"\n'
-        '            and not re.match(r"^[A-Za-z_][\\w-]*\\s*:", l)]\n',
+        '            and (not re.match(r"^[A-Za-z_][\\w-]*\\s*:", l)\n'
+        '                 or _KEY_THEN_STAMP.match(l))]\n',
         '    _odd = []\n    for l in lines:\n'
-        '        if l.strip() and l.strip() != "---" and not re.match(r"^[A-Za-z_][\\w-]*\\s*:", l):\n'
+        '        if l.strip() and l.strip() != "---" and (not re.match(r"^[A-Za-z_][\\w-]*\\s*:", l)\n'
+        '                                                 or _KEY_THEN_STAMP.match(l)):\n'
         '            _odd = _odd + [l]\n    return _odd\n'),
     "M37 _frontmatter_span's own scan goes quadratic": lambda s: sub(s,
         "    for i in range(1, len(lines)):\n",
