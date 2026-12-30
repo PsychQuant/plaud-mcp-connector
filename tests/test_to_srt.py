@@ -3336,6 +3336,83 @@ class TestCueTextIsAccountedForCharacterByCharacter(unittest.TestCase):
         self.assertEqual("word after", out["text"])
 
 
+class TestCollapseRunsDoesNotHoldEveryRun(unittest.TestCase):
+    """#59: `collapse_runs` held `list(re.finditer(...))`, one `re.Match` per
+    run. Alternating single characters make one run per character, so the
+    peak was about 137 bytes for every input character on a file `--file`
+    does not bound. The runs are walked as they are found now.
+
+    Two properties, because the rewrite could lose either one. The memory is
+    measured, not read off the source. And the text and the COUNT are compared
+    with the list-holding version kept here as the reference: the count is how
+    removed content stays audible (#50), and "is this whitespace run the last
+    run" is the question the list used to answer.
+    """
+
+    @staticmethod
+    def _reference(text: str) -> tuple[str, int]:
+        """`collapse_runs` as it stood before #59, list and all."""
+        out, changed = [], 0
+        runs = list(re.finditer(r"\s+|\S+", text))
+        for i, m in enumerate(runs):
+            run = m.group(0)
+            if not run[0].isspace():
+                out.append(run)
+                continue
+            if i == 0 or i == len(runs) - 1:
+                changed += len(run)
+                continue
+            out.append(" ")
+            changed += len(run) - (1 if run[0] == " " else 0)
+        return "".join(out), changed
+
+    def test_the_text_and_the_count_are_what_they_were(self):
+        """Every string of up to five pieces from an alphabet that has words, a
+        plain space, a doubled space, a tab, a vertical tab, an ideographic
+        space and a line separator: leading, trailing, inner and whitespace-only
+        arrangements are all in it."""
+        pieces = ["a", "bc", " ", "  ", "\t", "\v", "\u3000", "\u2028"]
+        seen = 0
+        for length in range(0, 6):
+            for combo in itertools.product(pieces, repeat=length):
+                text = "".join(combo)
+                seen += 1
+                if to_srt.collapse_runs(text) != self._reference(text):
+                    self.fail(f"{text!r}: now {to_srt.collapse_runs(text)!r}, "
+                              f"was {self._reference(text)!r}")
+        self.assertGreater(seen, 37_000)
+
+    def _peak_bytes_per_character(self, text: str) -> float:
+        import tracemalloc
+        started_here = not tracemalloc.is_tracing()
+        if started_here:
+            tracemalloc.start()
+        try:
+            tracemalloc.reset_peak()
+            before, _ = tracemalloc.get_traced_memory()
+            to_srt.collapse_runs(text)
+            _, peak = tracemalloc.get_traced_memory()
+        finally:
+            if started_here:
+                tracemalloc.stop()
+        return (peak - before) / len(text)
+
+    def test_one_run_per_character_does_not_cost_a_match_object_each(self):
+        """The issue's shape and its plain-space twin. Measured on CPython
+        3.13: 137 bytes per character with the list, 9 without — a list slot
+        for each piece of the output, and the output. The line is drawn at 32,
+        which a `re.Match` per run cannot get under (the object alone is
+        larger) and which the walk clears by a factor of three."""
+        for unit in ("x\v", "a "):
+            with self.subTest(unit=unit):
+                cost = self._peak_bytes_per_character(unit * 100_000)
+                self.assertLess(
+                    cost, 32,
+                    f"collapse_runs peaked at {cost:.0f} bytes per input "
+                    f"character on {unit!r} repeated; holding every run as an "
+                    f"object costs over a hundred")
+
+
 class TestEveryRefusalCauseIsPinned(unittest.TestCase):
     """All eight causes, because half of them were pinned by nothing.
 
@@ -4010,19 +4087,24 @@ class TestSegmentMatchingHasOneEntryPoint(unittest.TestCase):
     assumes its compact strings). The eight in-line classes run on four of
     the twenty-five prefixes. The line-count blocks are lines of 19 to 32
     characters whose cue text is nine, so "many medium-sized cues" is a shape
-    the family does not have. MEMORY is not measured at all — the criterion is CPU time by
-    design, round 4's repair for false reds — while `collapse_runs`
-    materialises one match object per run, and alternating single characters
+    the family does not have. MEMORY is not measured by this class — the criterion is CPU time by
+    design, round 4's repair for false reds. Until #59 `collapse_runs`
+    materialised one match object per run, and alternating single characters
     make one run per CHARACTER: 120 bytes for the match plus 8 for its list
     slot is 128 BYTES FOR EVERY INPUT BYTE, which is a floor, not an
     estimate. Measured with `tracemalloc` on `list(re.finditer(...))` alone:
     128.1 / 128.2 / 128.3 bytes per byte at 1 / 2 / 4 MB of `"a "`, and 64 on
-    `"abc "`, one run per two characters. So 8 MB of the worst shape costs
+    `"abc "`, one run per two characters. So 8 MB of the worst shape cost
     ≈1.03 GB before the output list and the join, and `--file` bounds
     neither. The RATIO is the number that matters rather than the 550 MB one
-    3.2 MB line happens to cost end to end — and the two are consistent
+    3.2 MB line happened to cost end to end — and the two are consistent
     (3.28 MB × 128 = 420 MB of match objects, the rest `out` and the joined
-    string), which the round-10 wording at 80 bytes/byte was not. This
+    string), which the round-10 wording at 80 bytes/byte was not. #59 walks
+    the runs instead of holding them, and
+    `TestCollapseRunsDoesNotHoldEveryRun` measures that function alone (9
+    bytes per character on `"a "`, where it was 137 with the output counted);
+    what is left is the list of output pieces, and nothing measures memory
+    end to end. This
     issue's own shape, a pure whitespace tail, costs nothing extra: `\s+`
     collapses it into one run. Every CLI shape passes `-o`, so the STREAMING
     output branch (`sys.stdout.write(srt)` when no `-o` is given) is not
