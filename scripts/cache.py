@@ -77,14 +77,21 @@ have not been measured, and writing down an unmeasured shape as if it were
 known is the mistake #36 was about.
 """
 import argparse
+import contextlib
 import json
 import os
 import pathlib
 import re
+import secrets
 import subprocess
 import sys
 import unicodedata
 from datetime import datetime, timezone
+
+try:
+    import fcntl
+except ImportError:      # no flock on this platform (Windows): see `_manifest_lock`
+    fcntl = None
 
 CACHE_DIR = pathlib.Path(
     os.environ.get("PLAUD_CACHE_DIR", pathlib.Path.home() / ".plaud-connector" / "cache")
@@ -143,11 +150,70 @@ def _clean(text) -> str:
 
 
 def _save_manifest(data: dict) -> None:
-    """Atomic: a crash mid-write must not corrupt the manifest."""
+    """Atomic: a crash mid-write must not corrupt the manifest.
+
+    The temporary file has a name of its own for every save. It used to be
+    `manifest.json.tmp` for everyone, so of two `put`s saving at the same moment the
+    first renamed the file away and the second died with FileNotFoundError, its
+    transcript on disk and its record nowhere (#94). Opened with "x", so a name that
+    somebody else holds is refused, not shared. A process killed between the write and
+    the rename leaves its temporary file behind, and nothing removes it later."""
     CACHE_DIR.mkdir(parents=True, exist_ok=True)
-    tmp = MANIFEST.with_suffix(".json.tmp")
-    tmp.write_text(json.dumps(data, ensure_ascii=False, indent=2) + "\n")
-    os.replace(tmp, MANIFEST)
+    tmp = MANIFEST.with_name(f"{MANIFEST.name}.{os.getpid()}.{secrets.token_hex(4)}.tmp")
+    try:
+        with open(tmp, "x") as handle:
+            handle.write(json.dumps(data, ensure_ascii=False, indent=2) + "\n")
+        os.replace(tmp, MANIFEST)
+    except BaseException:
+        # Nothing reads a leftover, and a name per save means nothing overwrites it either.
+        with contextlib.suppress(OSError):
+            tmp.unlink()
+        raise
+
+
+@contextlib.contextmanager
+def _manifest_lock():
+    """Held around every read-change-write of the manifest, so two `put`s take turns.
+
+    Renaming a finished file over the manifest keeps a crash from corrupting it and does
+    nothing for two writers: both read the same manifest, each adds its record, and the
+    one that saves second discards the other's. 24 `put`s at once left as few as 2
+    records for 24 transcript files (#94). plaud-download and plaud-to-srt write the same cache, and
+    nothing stops them running at the same time.
+
+    The lock is an advisory `flock` on a file beside the manifest. The system lets go of
+    it when the process ends, however it ends, so a killed `put` cannot leave the cache
+    locked. Readers do not take it: the rename is atomic, so they see the manifest from
+    before a save or after it, never half of one.
+
+    Where there is no `flock` (Windows), or the lock file cannot be opened, or the
+    filesystem refuses the lock, the write goes ahead without it: that is what every write did before, and a `put` that will
+    not write loses a transcript that has already been fetched."""
+    CACHE_DIR.mkdir(parents=True, exist_ok=True)
+    if fcntl is None:
+        yield
+        return
+    lock = MANIFEST.with_name(f"{MANIFEST.name}.lock")
+    # Opening the lock file is inside the refusal too: a directory standing at its name, or
+    # a file another user owns, must not turn into a traceback and an uncached transcript.
+    try:
+        handle = open(lock, "a")
+    except OSError as exc:
+        _warn_unlocked(lock, exc)
+        yield
+        return
+    with handle:
+        try:
+            fcntl.flock(handle, fcntl.LOCK_EX)
+        except OSError as exc:
+            _warn_unlocked(lock, exc)
+        yield
+
+
+def _warn_unlocked(lock: pathlib.Path, exc: OSError) -> None:
+    print(f"warning: could not lock {lock} ({exc.strerror or exc}) — writing "
+          f"without it; two downloads at the same time can lose a manifest record",
+          file=sys.stderr)
 
 
 def _safe_id(rec_id: str) -> str:
@@ -403,6 +469,15 @@ def _put_record(args, raw_body: str) -> None:
     if not body.strip():
         sys.exit(f"error: empty transcript body for {rec_id} — refusing to cache a blank entry")
 
+    # One writer at a time, from the look at what is on disk to the manifest that
+    # describes it (#94). Taken after the refusals above, which touch nothing and must
+    # go on creating nothing. The lock is let go when the block is left, by a return,
+    # an exit or an exception alike.
+    with _manifest_lock():
+        _write_record(args, rec_id, body)
+
+
+def _write_record(args, rec_id: str, body: str) -> None:
     # getattr, not args.complete: callers that build an argparse.Namespace by hand
     # (the test helpers do) never go through parse_args, so argparse defaults are
     # absent on the object. Reading the attribute directly would AttributeError.
