@@ -1,0 +1,30 @@
+# Runs the suite the Makefile runs, without a Plaud login or any recording.
+name: tests
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+permissions:
+  contents: read
+# A new commit on a pull request ends the run of the one before it.
+concurrency:
+  group: tests-${{ github.event.pull_request.number || github.sha }}
+  cancel-in-progress: true
+jobs:
+  linux:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - run: make test
+        env:
+          # tests/probe_segment_timing.py compares CPU time at 0.8 and 3.3 million characters.
+          # By default glibc gives blocks of that size back to the system and gets them again on
+          # every call, and the page faults look like a cost that grows faster than the input.
+          # These settings keep the blocks in the process. The bounds of the test do not change.
+          MALLOC_MMAP_THRESHOLD_: "33554432"
+          MALLOC_TRIM_THRESHOLD_: "1073741824"
+          MALLOC_TOP_PAD_: "67108864"
