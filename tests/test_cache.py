@@ -162,19 +162,37 @@ class TestSaveManifest(CacheTestCase):
         cache._save_manifest(data)
         self.assertEqual(cache._load_manifest(), data)
 
+    def _leftovers(self) -> list:
+        return sorted(p.name for p in cache.CACHE_DIR.glob("*.tmp"))
+
     def test_no_tmp_file_left_behind_after_a_successful_save(self):
         cache._save_manifest({"version": "1", "recordings": {}})
-        tmp = cache.MANIFEST.with_suffix(".json.tmp")
         self.assertTrue(cache.MANIFEST.exists())
-        self.assertFalse(tmp.exists())
+        self.assertEqual([], self._leftovers())
 
-    def test_tmp_suffix_is_manifest_json_tmp(self):
-        # Pins the assumption that MANIFEST already ends in ".json", so
-        # with_suffix(".json.tmp") produces "manifest.json.tmp" and not
-        # something like "manifest.tmp" that would silently break the
-        # atomic-write scheme if MANIFEST were ever renamed.
-        tmp = cache.MANIFEST.with_suffix(".json.tmp")
-        self.assertEqual(tmp.name, "manifest.json.tmp")
+    def test_every_save_writes_through_a_temporary_file_of_its_own(self):
+        """#94: the name was `manifest.json.tmp` for every writer, so of two
+        `put`s saving at once the first renamed the file away and the second
+        died in `os.replace` with FileNotFoundError. Two saves from this one
+        process stand in for two processes: the name must not depend on who
+        is saving being somebody else."""
+        used = []
+        real_replace = os.replace
+
+        def recording_replace(src, dst):
+            used.append(pathlib.Path(src))
+            return real_replace(src, dst)
+
+        with mock.patch.object(os, "replace", side_effect=recording_replace):
+            cache._save_manifest({"version": "1", "recordings": {"a": {}}})
+            cache._save_manifest({"version": "1", "recordings": {"b": {}}})
+        self.assertEqual(2, len(set(used)), f"two saves shared a temporary file: {used}")
+        for tmp in used:
+            # Beside the manifest: a rename is only atomic inside one filesystem.
+            self.assertEqual(cache.MANIFEST.parent, tmp.parent)
+            self.assertTrue(tmp.name.startswith("manifest.json.") and tmp.name.endswith(".tmp"),
+                            tmp.name)
+        self.assertEqual({"version": "1", "recordings": {"b": {}}}, cache._load_manifest())
 
     def test_preexisting_manifest_untouched_when_replace_fails(self):
         cache.CACHE_DIR.mkdir(parents=True, exist_ok=True)
@@ -186,9 +204,143 @@ class TestSaveManifest(CacheTestCase):
                 cache._save_manifest({"version": "1", "recordings": {"new": {}}})
 
         self.assertEqual(cache.MANIFEST.read_text(), original)
-        # Documents current (not-fully-cleaned-up) behavior: the orphaned
-        # .tmp file is left behind. Not corruption, but worth pinning.
-        self.assertTrue(cache.MANIFEST.with_suffix(".json.tmp").exists())
+        # The temporary file is removed. It used to be left behind, which did no
+        # harm while the following save overwrote it; with a name per save nothing
+        # would ever overwrite it, and failed saves would pile up in the cache.
+        self.assertEqual([], self._leftovers())
+
+
+# ===========================================================================
+# Two writers at once (#94)
+# ===========================================================================
+class TestTwoWritersAtOnce(unittest.TestCase):
+    """plaud-download and plaud-to-srt write the same cache, and nothing stops
+    them running at the same time. Each `put` reads the manifest, adds its
+    record and saves: without a lock two of them read the same manifest and the
+    second save discards the first one's record, and with one shared temporary
+    name the slower one crashed outright. In the issue's run, 24 at once left
+    21 records for 24 transcript files and two tracebacks."""
+
+    def setUp(self) -> None:
+        self._tmpdir = tempfile.TemporaryDirectory(prefix="plaud-cache-race-test-")
+        self.addCleanup(self._tmpdir.cleanup)
+        self.root = pathlib.Path(self._tmpdir.name)
+        self.cache_dir = self.root / "cache"
+        self.assertNotEqual(self.cache_dir, REAL_CACHE_DIR)
+        self.env = dict(os.environ, PLAUD_CACHE_DIR=str(self.cache_dir))
+
+    def _start_put(self, rec_id: str, *more: str) -> subprocess.Popen:
+        # The body comes from a file, not a pipe: a pipe would be fed by this
+        # process one child at a time, and the children would take turns for
+        # that reason alone.
+        body = self.root / f"{rec_id}.body"
+        body.write_text(f"[00:00:01.000 - 00:00:02.000] Speaker 1: line for {rec_id}\n")
+        with open(body) as handle:
+            return subprocess.Popen(
+                [sys.executable, str(CACHE_PY), "put", "--id", rec_id, "--name", rec_id, *more],
+                stdin=handle, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                text=True, env=self.env)
+
+    def _manifest(self) -> dict:
+        return json.loads((self.cache_dir / "manifest.json").read_text())["recordings"]
+
+    def test_puts_at_the_same_time_all_reach_the_manifest(self):
+        writers = 12
+        for attempt in range(3):          # a race: one clean pass proves little
+            ids = [f"rec{attempt}x{n:02d}" for n in range(writers)]
+            procs = [self._start_put(rec_id) for rec_id in ids]
+            results = [(proc, *proc.communicate(timeout=60)) for proc in procs]
+            crashed = [err.strip().splitlines()[-1] for proc, _out, err in results
+                       if proc.returncode != 0]
+            self.assertEqual([], crashed, f"attempt {attempt}: a put died")
+            recorded = self._manifest()
+            missing = [rec_id for rec_id in ids if rec_id not in recorded]
+            self.assertEqual(
+                [], missing,
+                f"attempt {attempt}: {len(missing)} of {writers} transcripts are on disk "
+                f"and missing from the manifest")
+            for rec_id in ids:
+                self.assertTrue((self.cache_dir / f"{rec_id}.md").is_file(), rec_id)
+        self.assertEqual(3 * writers, len(self._manifest()))
+        self.assertEqual([], sorted(p.name for p in self.cache_dir.glob("*.tmp")))
+
+    def test_a_put_waits_for_the_writer_that_got_there_first(self):
+        """The lock itself, without leaving it to chance: this process holds
+        it, so a `put` started now may not touch the manifest until it is let
+        go."""
+        try:
+            import fcntl
+        except ImportError:
+            self.skipTest("no flock on this platform; writes are not serialised here")
+        self.cache_dir.mkdir(parents=True)
+        with open(self.cache_dir / "manifest.json.lock", "a") as holder:
+            fcntl.flock(holder, fcntl.LOCK_EX)
+            proc = self._start_put("waiting")
+            try:
+                with self.assertRaises(
+                        subprocess.TimeoutExpired,
+                        msg="the put finished while another writer held the lock"):
+                    proc.wait(timeout=1.5)
+                self.assertFalse((self.cache_dir / "manifest.json").exists(),
+                                 "the manifest was written while the lock was held")
+            finally:
+                fcntl.flock(holder, fcntl.LOCK_UN)
+                _out, err = proc.communicate(timeout=60)
+        self.assertEqual(0, proc.returncode, err)
+        self.assertIn("waiting", self._manifest())
+
+    def test_a_derived_file_takes_the_same_turn(self):
+        """`put --kind summary` changes the manifest too, through a different
+        branch of the same function."""
+        first = self._start_put("rec1")
+        self.assertEqual(0, first.wait(timeout=60), first.stderr.read())
+        first.stdout.close()
+        first.stderr.close()
+        procs = [self._start_put("rec1", "--kind", "summary"),
+                 self._start_put("rec2"), self._start_put("rec3")]
+        for proc in procs:
+            _out, err = proc.communicate(timeout=60)
+            self.assertEqual(0, proc.returncode, err)
+        recorded = self._manifest()
+        self.assertEqual(["rec1", "rec2", "rec3"], sorted(recorded))
+        self.assertTrue(recorded["rec1"].get("has_summary"), recorded["rec1"])
+
+
+class TestTheLockIsNotAllowedToStopAWrite(CacheTestCase):
+    """A `put` that refuses to write loses a transcript that has already been
+    fetched. So where the lock cannot be had, the write goes ahead the way
+    every write did before there was a lock."""
+
+    def test_a_platform_without_flock_still_writes(self):
+        with mock.patch.object(cache, "fcntl", None):
+            self._put("rec1", name="no flock here")
+        self.assertIn("rec1", cache._load_manifest()["recordings"])
+
+    def test_a_filesystem_that_refuses_the_lock_still_writes_and_says_so(self):
+        if cache.fcntl is None:
+            self.skipTest("no flock on this platform")
+        err = io.StringIO()
+        with mock.patch.object(cache.fcntl, "flock",
+                               side_effect=OSError(37, "No locks available")), \
+                contextlib.redirect_stderr(err):
+            self._put("rec1", name="refused")
+        self.assertIn("rec1", cache._load_manifest()["recordings"])
+        self.assertIn("could not lock", err.getvalue())
+        self.assertIn("No locks available", err.getvalue())
+
+    def test_a_lock_file_that_cannot_be_opened_still_writes_and_says_so(self):
+        # A directory standing where the lock file goes: open() refuses it as it would a
+        # lock file owned by another user, and this reproduction works as root too.
+        if cache.fcntl is None:
+            self.skipTest("no flock on this platform")
+        self.cache_dir.mkdir(parents=True, exist_ok=True)
+        (self.cache_dir / "manifest.json.lock").mkdir()
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err):
+            self._put("rec1", name="no lock file")
+        self.assertIn("rec1", cache._load_manifest()["recordings"])
+        self.assertTrue((self.cache_dir / "rec1.md").exists())
+        self.assertIn("could not lock", err.getvalue())
 
 
 # ===========================================================================

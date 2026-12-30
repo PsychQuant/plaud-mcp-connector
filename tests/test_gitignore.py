@@ -71,6 +71,25 @@ class TestOriginalRecordingsAreNotCommittable(unittest.TestCase):
                 self.assertTrue(is_ignored(f"of_abc.{ext}"), f"of_abc.{ext} is committable")
 
 
+class TestToolCachesStayOutOfGitStatus(unittest.TestCase):
+    """`.impeccable/` is the hook cache the `impeccable` plugin leaves where it ran (#64).
+
+    It was never committed, only listed by `git status` as untracked on every run, and
+    one `git add -A` away from the index. The rule has no leading slash on purpose: the
+    plugin writes the directory beside whatever it was run on, not only at the root."""
+
+    def test_the_impeccable_hook_cache_is_ignored_wherever_it_appears(self):
+        for rel in (".impeccable/hook.cache.json",
+                    "skills/plaud-download/scripts/.impeccable/hook.cache.json"):
+            with self.subTest(path=rel):
+                self.assertTrue(is_ignored(rel), f"{rel} shows up in git status")
+
+    def test_the_rule_takes_nothing_that_is_tracked(self):
+        out = subprocess.run(["git", "ls-files", "-ci", "--exclude-standard"],
+                             cwd=REPO, capture_output=True, text=True).stdout
+        self.assertEqual([l for l in out.splitlines() if "impeccable" in l], [])
+
+
 class TestWhatMustStayCommittable(unittest.TestCase):
     """A carve-out that swallows the wrong thing fails silently.
 

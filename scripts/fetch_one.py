@@ -78,9 +78,11 @@ def _timeout() -> float:
 
 TIMEOUT = _timeout()
 
-# A recording id is `of_` and hex in practice. Held to a plain token that cannot
-# start with `-`: it reaches the CLI's option parser, and `-o` or `--help` must
-# not be readable as an option there.
+# A recording id is `of_` or `f_` and hex in practice (#96); the prefix is not checked.
+# Held to a plain token that cannot start with `-`: it reaches the CLI's option parser,
+# and `-o` or `--help` must not be readable as an option there. Every SKILL.md that puts
+# an id in a command states this rule, and tests/test_skill_command_lines.py holds the
+# two together.
 ID_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,127}")
 _ANSI = re.compile(r"\x1b\[[0-9;]*m")
 _DETAIL = re.compile(r"^\s*(name|created_at|duration):\s*(.*?)\s*$")

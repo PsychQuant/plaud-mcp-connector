@@ -88,11 +88,14 @@ date is given.
 | none, `complete: false` | **do not say it does not exist.** Say how far back the search reached (`scanned_back_to`) and offer to look further back. That means paging `list_files` without filters (`page`, `page_size`) and matching names yourself, and it costs more the further back the recording is — ask before doing it. `date_from` / `date_to` do not help: they filter inside the same 500-recording window |
 
 **1c. Fetch it if it needs fetching.** Once you have the recording's id, from the
-cache or from Plaud, check it before it goes into a command: an id is `of_` followed
-by hexadecimal characters. Anything else, do not put it in a command; tell the user
-which recording was skipped and why. Then run this. It does nothing when a complete
-copy is already cached, and fetches when none is, when the cached copy is incomplete,
-or when the cache entry has lost its file:
+cache or from Plaud, check it before it goes into a command: an id is one token of
+ASCII letters, digits, `.`, `_` and `-`, at most 128 characters, that starts with a
+letter or a digit. The ids seen so far are `of_` or `f_` followed by hexadecimal
+characters; the prefix is not what is checked. Anything else (a space, a quote, a
+slash, a dollar sign, a leading `-`), do not put it in a command; tell the user which
+recording was skipped and why. Then run this. It does nothing when a complete copy is
+already cached, and fetches when none is, when the cached copy is incomplete, or when
+the cache entry has lost its file:
 
 ```bash
 python3 "${CLAUDE_PLUGIN_ROOT}/scripts/fetch_one.py" --id "<id>"
@@ -182,8 +185,9 @@ python3 "${CLAUDE_PLUGIN_ROOT}/scripts/cache.py" put --id "<id>" --kind polish -
 ```
 
 `cache.py` deletes the file once the cache holds it. The id is the one value on the
-command line, so check it first: it is `of_` followed by hexadecimal characters.
-Anything else, do not put it in a command.
+command line, so check it first, by the rule in 1c: one token of ASCII letters,
+digits, `.`, `_` and `-`, at most 128 characters, that starts with a letter or a
+digit. Anything else, do not put it in a command.
 
 Say what this path costs: the whole transcript passes through the conversation,
 on the order of a hundred thousand characters for an hour of speech.
