@@ -59,9 +59,11 @@ proofreading will be weak and let them decide whether to continue.
 
 ### 2. Proofread against that term list
 
-Check the id before it goes into a command: an id is `of_` followed by hexadecimal
-characters. Anything else, do not put it in a command; tell the user which recording was
-skipped and why.
+Check the id before it goes into a command: an id is one token of ASCII letters, digits,
+`.`, `_` and `-`, at most 128 characters, that starts with a letter or a digit. The ids
+seen so far are `of_` or `f_` followed by hexadecimal characters; the prefix is not what
+is checked. Anything else (a space, a quote, a slash, a dollar sign, a leading `-`), do
+not put it in a command; tell the user which recording was skipped and why.
 
 ```bash
 tmp=$(mktemp) && python3 "${CLAUDE_PLUGIN_ROOT}/scripts/cache.py" show "<id>" > "$tmp" && echo "$tmp"

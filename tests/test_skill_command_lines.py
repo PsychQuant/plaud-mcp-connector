@@ -12,6 +12,8 @@ quoting. This file pins that and says so plainly: it does not show that a model 
 Each test names the break it catches:
 
 * a skill that shows an id in a shell block without ever saying how to check the id first;
+* a skill whose id rule is narrower than the scripts' own, so that a model obeying it skips
+  recordings the scripts would have fetched (#96: `of_` and hex, when new ids begin `f_`);
 * a recording name back on a command line (the old `to_srt.py <id> -o "<name>.srt"`);
 * `cache.py put` called with a flag that carries Plaud text (`--name`, `--last-cursor`, ...);
 * a fixed, predictable `/tmp/plaud-<id>.txt` path;
@@ -22,16 +24,27 @@ from __future__ import annotations
 
 import pathlib
 import re
+import sys
 import unittest
 
 REPO = pathlib.Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(REPO / "scripts"))
+
+import cache       # noqa: E402
+import fetch_one   # noqa: E402
+
 SKILLS = sorted((REPO / "skills").glob("*/SKILL.md"))
 
 FENCE = re.compile(r"```(?P<lang>[A-Za-z]*)\n(?P<body>.*?)```", re.S)
 ID_PLACEHOLDER = re.compile(r"<(?:file_)?id>")
 # The sentence every skill with an id in a shell block must carry before its first such block.
 # Whitespace-tolerant because these files are hard-wrapped and the sentence breaks across lines.
-ID_RULE = re.compile(r"`of_`\s+followed\s+by\s+hexadecimal")
+# It is `fetch_one.ID_RE` in words (#96). `TestTheIdRuleIsTheScriptsRule` holds the two together.
+ID_RULE = re.compile(r"one\s+token\s+of\s+ASCII\s+letters,\s+digits,\s+`\.`,\s+`_`\s+and\s+`-`,"
+                     r"\s+at\s+most\s+128\s+characters,\s+that\s+starts\s+with\s+a\s+letter\s+or"
+                     r"\s+a\s+digit")
+# The rule as it stood until #96: a prefix and an alphabet the scripts never required.
+OLD_ID_RULE = re.compile(r"(?:it|an\s+id)\s+is\s+`of_`\s+followed\s+by\s+hexadecimal")
 
 
 def shell_blocks(text: str):
@@ -59,8 +72,63 @@ class TestIdRule(unittest.TestCase):
                     continue
                 self.assertRegex(
                     text[:first], ID_RULE,
-                    f"{skill.parent.name}: a shell block uses an id and no earlier text says an id "
-                    f"is `of_` followed by hexadecimal characters, to be checked before it is used")
+                    f"{skill.parent.name}: a shell block uses an id and no earlier text says what an "
+                    f"id is made of (one token of ASCII letters, digits, `.`, `_` and `-` ...), to be "
+                    f"checked before it is used")
+
+    def test_no_skill_holds_an_id_to_one_prefix(self):
+        for skill in SKILLS:
+            with self.subTest(skill=skill.parent.name):
+                self.assertNotRegex(
+                    skill.read_text(encoding="utf-8"), OLD_ID_RULE,
+                    f"{skill.parent.name} tells a model to skip every id that is not `of_` and hex; "
+                    f"ids that begin `f_` are fetched by the scripts and would be skipped (#96)")
+
+
+class TestTheIdRuleIsTheScriptsRule(unittest.TestCase):
+    """The skills state the rule in words and `fetch_one.py` enforces it as a regex. A model
+    reads only the words, and checks the id before the script ever sees it, so words narrower
+    than the regex lose recordings and words wider than it let through what the script was
+    written to refuse. Each clause of the sentence is held against `ID_RE` here."""
+
+    HEX = "0123456789abcdef" * 2
+
+    def accepted(self, rec_id: str) -> bool:
+        return fetch_one.ID_RE.fullmatch(rec_id) is not None
+
+    def test_both_prefixes_seen_so_far_are_ids(self):
+        for prefix in ("of_", "f_"):
+            with self.subTest(prefix=prefix):
+                self.assertTrue(self.accepted(prefix + self.HEX))
+                self.assertEqual(prefix + self.HEX, cache._safe_id(prefix + self.HEX))
+
+    def test_the_alphabet_is_the_one_the_sentence_names(self):
+        for ch in map(chr, range(0x20, 0x7f)):
+            named = ch.isascii() and (ch.isalnum() or ch in "._-")
+            with self.subTest(ch=ch):
+                self.assertEqual(named, self.accepted("a" + ch + "b"))
+
+    def test_letters_means_ascii_letters(self):
+        for rec_id in ("f_\u00e9", "\uff46_abc", "f_\u4e00", "\u0661abc"):
+            with self.subTest(rec_id=rec_id):
+                self.assertFalse(self.accepted(rec_id))
+
+    def test_it_starts_with_a_letter_or_a_digit(self):
+        for first, ok in (("a", True), ("Z", True), ("7", True),
+                          ("-", False), (".", False), ("_", False)):
+            with self.subTest(first=first):
+                self.assertEqual(ok, self.accepted(first + "abc"))
+
+    def test_at_most_128_characters(self):
+        self.assertTrue(self.accepted("a" * 128))
+        self.assertFalse(self.accepted("a" * 129))
+        self.assertFalse(self.accepted(""))
+
+    def test_what_the_sentence_gives_as_anything_else_is_refused(self):
+        for rec_id in ("f_ab cd", "f_ab'cd", 'f_ab"cd', "f_ab$cd", "f_ab/cd", "-f_abcd",
+                       "f_abcd\n", "f_ab;cd", "f_ab`cd"):
+            with self.subTest(rec_id=rec_id):
+                self.assertFalse(self.accepted(rec_id))
 
 
 class TestNothingFromPlaudNeedsQuoting(unittest.TestCase):
